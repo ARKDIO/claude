@@ -33,6 +33,8 @@ class AppListActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.fitsSystemWindows = true
+        // 다른 앱이 화면을 가린 상태에서는 터치를 받지 않습니다(터치 가로채기 방지).
+        root.filterTouchesWhenObscured = true
 
         val title = TextView(this)
         title.text = "사용하지 않을 앱"

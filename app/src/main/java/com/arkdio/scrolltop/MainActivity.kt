@@ -49,6 +49,8 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
         content.setPadding(dp(20), dp(20), dp(20), dp(48))
         val scroll = ScrollView(this)
         scroll.fitsSystemWindows = true
+        // 다른 앱이 화면을 가린 상태에서는 터치를 받지 않습니다(터치 가로채기 방지).
+        scroll.filterTouchesWhenObscured = true
         scroll.addView(content, ViewGroup.LayoutParams(MATCH, WRAP))
         setContentView(scroll)
 

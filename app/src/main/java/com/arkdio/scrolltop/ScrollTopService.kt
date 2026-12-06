@@ -2,10 +2,16 @@ package com.arkdio.scrolltop
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -56,12 +62,34 @@ class ScrollTopService : AccessibilityService(), SharedPreferences.OnSharedPrefe
         override fun onDisplayChanged(displayId: Int) = scheduleUpdate()
     }
 
+    /** 화면이 꺼지거나 잠금이 풀릴 때 다시 판단해서, 잠금 화면에서는 아무것도 띄우지 않습니다. */
+    private val lockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            scroller?.cancel()
+            main.removeCallbacks(updateRunnable)
+            main.post(updateRunnable)
+        }
+    }
+
+    private fun isLocked(): Boolean =
+        (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         prefs = Prefs.get(this)
         prefs.registerOnSharedPreferenceChangeListener(this)
         (getSystemService(DISPLAY_SERVICE) as DisplayManager).registerDisplayListener(displayListener, main)
+        val lockFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(lockReceiver, lockFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(lockReceiver, lockFilter)
+        }
         scroller = TopScroller(this)
         connected = true
         updateOverlays()
@@ -93,6 +121,11 @@ class ScrollTopService : AccessibilityService(), SharedPreferences.OnSharedPrefe
             main.removeCallbacksAndMessages(null)
             prefs.unregisterOnSharedPreferenceChangeListener(this)
             (getSystemService(DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(displayListener)
+            try {
+                unregisterReceiver(lockReceiver)
+            } catch (e: Exception) {
+                // 등록되지 않은 경우
+            }
             removeTop()
             removeButton()
             scroller?.destroy()
@@ -126,7 +159,7 @@ class ScrollTopService : AccessibilityService(), SharedPreferences.OnSharedPrefe
         val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
 
         val excluded = prefs.getStringSet(Prefs.EXCLUDED, emptySet()) ?: emptySet()
-        val enabled = prefs.getBoolean(Prefs.ENABLED, true) && foregroundPkg !in excluded
+        val enabled = prefs.getBoolean(Prefs.ENABLED, true) && foregroundPkg !in excluded && !isLocked()
 
         val showTop = enabled && when (prefs.getInt(Prefs.TOP_MODE, 0)) {
             0 -> !unfolded
@@ -166,6 +199,11 @@ class ScrollTopService : AccessibilityService(), SharedPreferences.OnSharedPrefe
     }
 
     private fun trigger(view: View) {
+        // 잠금 화면에서는 어떤 동작도 대신 수행하지 않습니다.
+        if (isLocked()) {
+            updateOverlays()
+            return
+        }
         if (prefs.getBoolean(Prefs.HAPTIC, true)) {
             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }

@@ -15,24 +15,28 @@ android {
         versionName = "1.0.0"
     }
 
-    // 개인용 앱이라 빌드마다 서명이 바뀌지 않도록 저장소에 있는 키로 서명합니다.
-    // (서명이 같아야 기존 앱 위에 덮어 설치할 수 있어요.)
+    // 서명 키는 저장소에 두지 않고, 빌드할 때 환경 변수(GitHub Secrets)로만 받습니다.
+    // 값이 없으면 설치 테스트만 가능한 임시(디버그) 서명으로 빌드합니다.
+    val keystorePath = System.getenv("SIGNING_KEYSTORE_FILE")
+    val keystorePassword = System.getenv("SIGNING_PASSWORD")
+    val hasPersonalKey = !keystorePath.isNullOrBlank() &&
+        !keystorePassword.isNullOrBlank() && file(keystorePath).exists()
+
     signingConfigs {
-        create("shared") {
-            storeFile = file("signing/scrolltop.jks")
-            storePassword = "scrolltop"
-            keyAlias = "scrolltop"
-            keyPassword = "scrolltop"
+        if (hasPersonalKey) {
+            create("personal") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = "scrolltop"
+                keyPassword = keystorePassword
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shared")
-        }
-        debug {
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.getByName(if (hasPersonalKey) "personal" else "debug")
         }
     }
 
