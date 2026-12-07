@@ -1,8 +1,13 @@
 package com.arkdio.ytdownloader
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -12,18 +17,25 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -33,7 +45,10 @@ import com.arkdio.ytdownloader.ui.LocalPalette
 /** Shows Instagram's own login page; once a session cookie appears it is saved and we close. */
 class InstagramLoginActivity : ComponentActivity() {
 
-    @SuppressLint("SetJavaScriptEnabled")
+    private var progress by mutableStateOf(0)
+    private var error by mutableStateOf<String?>(null)
+    private var webView: WebView? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -67,32 +82,100 @@ class InstagramLoginActivity : ComponentActivity() {
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     }
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx -> createWebView(ctx) },
-                    )
+                    if (progress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { progress / 100f },
+                            modifier = Modifier.fillMaxWidth().height(2.dp),
+                            color = p.blue, trackColor = p.bg,
+                        )
+                    }
+                    Box(Modifier.fillMaxSize()) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx -> createWebView(ctx).also { webView = it } },
+                        )
+                        error?.let { msg ->
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(p.bg)
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    "페이지를 열지 못했어요\n$msg",
+                                    color = p.body, fontSize = 15.sp, textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 80.dp),
+                                )
+                                Text(
+                                    "다시 시도",
+                                    color = p.onBlue, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .padding(top = 24.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(p.blue)
+                                        .clickable {
+                                            error = null
+                                            webView?.loadUrl(LOGIN_URL)
+                                        }
+                                        .padding(horizontal = 28.dp, vertical = 14.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
+    override fun onDestroy() {
+        webView?.destroy()
+        webView = null
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val wv = webView
+        if (wv != null && wv.canGoBack()) wv.goBack() else super.onBackPressed()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(ctx: android.content.Context) = WebView(ctx).apply {
+    private fun createWebView(ctx: Context) = WebView(ctx).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        setBackgroundColor(Color.WHITE)
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = false
-        // Instagram rejects some embedded-browser user agents; present as regular Chrome.
-        settings.userAgentString = settings.userAgentString.replace("; wv", "")
+        settings.loadWithOverviewMode = true
+        settings.useWideViewPort = true
+        // Present as regular mobile Chrome: drop the WebView markers Instagram may reject.
+        settings.userAgentString = settings.userAgentString
+            .replace("; wv", "")
+            .replace(Regex("""\s?Version/[\d.]+"""), "")
+
+        webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                progress = newProgress
+            }
+        }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                // Only Instagram / Facebook (for "Log in with Facebook") pages may load here.
-                val host = request.url.host.orEmpty()
-                val allowed = listOf("instagram.com", "facebook.com", "fbcdn.net", "cdninstagram.com")
-                    .any { host == it || host.endsWith(".$it") }
-                return !allowed
+                // Instagram's login may hop through Meta / Facebook pages, so any web page may load.
+                // Only app links (intent://, instagram://, fb://) are ignored — they would leave the app.
+                val scheme = request.url.scheme?.lowercase()
+                return scheme != "http" && scheme != "https"
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
+                if (request.isForMainFrame) {
+                    error = "인터넷 연결을 확인해 주세요 (${err.description})"
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -104,6 +187,10 @@ class InstagramLoginActivity : ComponentActivity() {
                 }
             }
         }
-        loadUrl("https://www.instagram.com/accounts/login/")
+        loadUrl(LOGIN_URL)
+    }
+
+    private companion object {
+        const val LOGIN_URL = "https://www.instagram.com/accounts/login/"
     }
 }
