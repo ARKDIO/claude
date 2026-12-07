@@ -45,8 +45,8 @@ import com.arkdio.ytdownloader.ui.LocalPalette
 /** Shows Instagram's own login page; once a session cookie appears it is saved and we close. */
 class InstagramLoginActivity : ComponentActivity() {
 
-    private var progress by mutableStateOf(0)
-    private var error by mutableStateOf<String?>(null)
+    private var loadProgress by mutableStateOf(0)
+    private var loadError by mutableStateOf<String?>(null)
     private var webView: WebView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,9 +82,9 @@ class InstagramLoginActivity : ComponentActivity() {
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     }
-                    if (progress in 1..99) {
+                    if (loadProgress in 1..99) {
                         LinearProgressIndicator(
-                            progress = { progress / 100f },
+                            progress = { loadProgress / 100f },
                             modifier = Modifier.fillMaxWidth().height(2.dp),
                             color = p.blue, trackColor = p.bg,
                         )
@@ -94,7 +94,7 @@ class InstagramLoginActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx -> createWebView(ctx).also { webView = it } },
                         )
-                        error?.let { msg ->
+                        loadError?.let { msg ->
                             Column(
                                 Modifier
                                     .fillMaxSize()
@@ -115,7 +115,7 @@ class InstagramLoginActivity : ComponentActivity() {
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(p.blue)
                                         .clickable {
-                                            error = null
+                                            loadError = null
                                             webView?.loadUrl(LOGIN_URL)
                                         }
                                         .padding(horizontal = 28.dp, vertical = 14.dp),
@@ -161,7 +161,7 @@ class InstagramLoginActivity : ComponentActivity() {
 
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
-                progress = newProgress
+                loadProgress = newProgress
             }
         }
         webViewClient = object : WebViewClient() {
@@ -174,7 +174,7 @@ class InstagramLoginActivity : ComponentActivity() {
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
                 if (request.isForMainFrame) {
-                    error = "인터넷 연결을 확인해 주세요 (${err.description})"
+                    loadError = "인터넷 연결을 확인해 주세요 (${err.description})"
                 }
             }
 
