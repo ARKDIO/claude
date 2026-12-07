@@ -63,6 +63,7 @@ fun MainScreen(
     viewModel: MainViewModel,
     onDownload: (Mode) -> Unit,
     onOpen: (DownloadStatus.Done) -> Unit,
+    onInstagramLogin: () -> Unit,
 ) {
     val p = LocalPalette.current
     val status by viewModel.status.collectAsStateWithLifecycle()
@@ -140,9 +141,22 @@ fun MainScreen(
             QualityPicker(viewModel.quality, enabled = !busy, onSelect = viewModel::selectQuality)
 
             Spacer(Modifier.height(28.dp))
-            StatusCard(status, onCancel = viewModel::cancel, onOpen = onOpen, onClear = viewModel::clearResult)
+            StatusCard(
+                status,
+                onCancel = viewModel::cancel,
+                onOpen = onOpen,
+                onClear = viewModel::clearResult,
+                onInstagramLogin = onInstagramLogin,
+            )
 
             Spacer(Modifier.height(24.dp))
+            InstagramLine(
+                loggedIn = viewModel.instagramLoggedIn,
+                enabled = !busy,
+                onLogin = onInstagramLogin,
+                onLogout = viewModel::logoutInstagram,
+            )
+            Spacer(Modifier.height(4.dp))
             EngineLine(engine, viewModel.updating, enabled = !busy, onUpdate = viewModel::updateEngine)
             Spacer(Modifier.height(12.dp))
         }
@@ -231,6 +245,7 @@ private fun StatusCard(
     onCancel: () -> Unit,
     onOpen: (DownloadStatus.Done) -> Unit,
     onClear: () -> Unit,
+    onInstagramLogin: () -> Unit,
 ) {
     val p = LocalPalette.current
     val card = Modifier
@@ -298,10 +313,43 @@ private fun StatusCard(
             Text("저장하지 못했어요", color = p.title, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text(status.message, color = p.body, fontSize = 14.sp)
-            Spacer(Modifier.height(10.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                SmallAction("닫기", p.sub, onClear)
+            if (status.needsInstagramLogin) {
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TossButton("닫기", p.bg, p.body, true, Modifier.weight(1f), height = 48.dp, onClick = onClear)
+                    TossButton(
+                        "인스타 로그인", p.blue, p.onBlue, true, Modifier.weight(2f), height = 48.dp,
+                        onClick = onInstagramLogin,
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    SmallAction("닫기", p.sub, onClear)
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun InstagramLine(loggedIn: Boolean, enabled: Boolean, onLogin: () -> Unit, onLogout: () -> Unit) {
+    val p = LocalPalette.current
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            if (loggedIn) "인스타그램 연결됨" else "인스타그램 연결 안 됨",
+            color = p.sub, fontSize = 13.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (enabled) {
+            Text(
+                if (loggedIn) "로그아웃" else "로그인",
+                color = if (loggedIn) p.sub else p.blue,
+                fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clickable(onClick = if (loggedIn) onLogout else onLogin)
+                    .padding(4.dp),
+            )
         }
     }
 }

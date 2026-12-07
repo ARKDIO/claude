@@ -44,9 +44,17 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     onDownload = ::startDownload,
                     onOpen = ::openFile,
+                    onInstagramLogin = {
+                        startActivity(Intent(this, InstagramLoginActivity::class.java))
+                    },
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshInstagram()
     }
 
     override fun onNewIntent(intent: Intent) {

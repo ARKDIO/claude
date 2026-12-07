@@ -42,7 +42,8 @@ sealed interface DownloadStatus {
         val location: String,
     ) : DownloadStatus
 
-    data class Failed(val message: String) : DownloadStatus
+    /** @param needsInstagramLogin show a "log in to Instagram" action on the error card */
+    data class Failed(val message: String, val needsInstagramLogin: Boolean = false) : DownloadStatus
 }
 
 /** Shared state between the download service and the UI. */

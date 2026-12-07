@@ -32,6 +32,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var updating by mutableStateOf(false)
         private set
 
+    var instagramLoggedIn by mutableStateOf(InstagramSession.isLoggedIn(app))
+        private set
+
+    fun refreshInstagram() {
+        instagramLoggedIn = InstagramSession.isLoggedIn(getApplication())
+    }
+
+    fun logoutInstagram() {
+        InstagramSession.logout(getApplication())
+        refreshInstagram()
+        message = "인스타그램에서 로그아웃했어요"
+    }
+
     fun onSharedText(text: String?) {
         extractUrl(text)?.let { url = it }
     }

@@ -154,7 +154,8 @@ class DownloadService : Service() {
                     if (!isRetryable(e)) break
                 }
             }
-            fail(friendlyError(lastError ?: IllegalStateException("알 수 없는 오류")))
+            val err = lastError ?: IllegalStateException("알 수 없는 오류")
+            fail(friendlyError(err), needsLogin = InstagramSession.isInstagramUrl(url) && isLoginError(err))
         } catch (e: Throwable) {
             if (cancelled || e is CancellationException || e is YoutubeDL.CanceledException) {
                 DownloadCenter.set(DownloadStatus.Failed("다운로드를 취소했어요"))
@@ -166,9 +167,16 @@ class DownloadService : Service() {
         }
     }
 
+    private fun isLoginError(e: Throwable): Boolean {
+        val m = e.message ?: return false
+        return listOf("empty media response", "login required", "rate-limit", "cookies", "private account")
+            .any { m.contains(it, ignoreCase = true) }
+    }
+
     /** Errors that no retry can fix. */
     private fun isRetryable(e: Throwable): Boolean {
         val m = e.message ?: return true
+        if (isLoginError(e) && !InstagramSession.isLoggedIn(this)) return false
         return listOf(
             "Private video", "private account", "Video unavailable", "This video has been removed",
             "There is no video in this post", "members-only", "age-restricted",
@@ -192,6 +200,10 @@ class DownloadService : Service() {
             addOption("--retries", 5)
             addOption("--fragment-retries", 5)
             addOption("-o", template)
+            // Instagram mostly refuses anonymous downloads: use the in-app login session if any.
+            if (InstagramSession.isInstagramUrl(url) && InstagramSession.isLoggedIn(this@DownloadService)) {
+                addOption("--cookies", InstagramSession.cookieFile(this@DownloadService).absolutePath)
+            }
             if (attempt >= 2) {
                 addOption("--force-ipv4")
                 addOption("--extractor-args", "youtube:player_client=default,tv,web_safari,mweb")
@@ -252,8 +264,8 @@ class DownloadService : Service() {
         name.endsWith(".part") || name.endsWith(".ytdl") || name.contains(".temp.") ||
             Regex("""\.f\d[\w-]*\.\w+$""").containsMatchIn(name)
 
-    private fun fail(message: String) {
-        DownloadCenter.set(DownloadStatus.Failed(message))
+    private fun fail(message: String, needsLogin: Boolean = false) {
+        DownloadCenter.set(DownloadStatus.Failed(message, needsLogin))
         val n = NotificationCompat.Builder(this, App.CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle("다운로드 실패")
@@ -273,6 +285,13 @@ class DownloadService : Service() {
             msg.contains("Unsupported URL", true) -> "지원하지 않는 사이트예요. 링크를 확인해 주세요"
             msg.contains("Sign in to confirm", true) ->
                 "유튜브가 로그인 확인을 요구하고 있어요. 잠시 후 다시 시도해 주세요"
+            msg.contains("[Instagram]", true) && (
+                msg.contains("empty media response", true) || msg.contains("login required", true) ||
+                    msg.contains("rate-limit", true) || msg.contains("cookies", true)
+                ) ->
+                if (InstagramSession.isLoggedIn(this))
+                    "인스타그램이 막았어요. 비공개 게시물이거나 잠시 제한됐어요. 조금 뒤 다시 해 주세요"
+                else "인스타그램 로그인이 필요해요"
             msg.contains("login required", true) || msg.contains("rate-limit", true) ||
                 msg.contains("private account", true) ->
                 "로그인이 필요한 게시물이에요 (비공개 계정이거나 잠시 제한됐어요)"
