@@ -39,7 +39,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun start(mode: Mode) {
         val link = extractUrl(url)
         when {
-            link == null -> message = "유튜브 주소를 먼저 넣어 주세요"
+            link == null -> message = "링크를 먼저 넣어 주세요"
             DownloadCenter.isBusy -> message = "이미 다운로드 중이에요. 끝나면 다시 눌러 주세요"
             else -> {
                 url = link
@@ -67,9 +67,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val KEY_QUALITY = "quality"
-        private val URL_REGEX = Regex("""https?://\S+""")
+        private val URL_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+        // Links pasted without "https://", e.g. "instagram.com/reel/abc"
+        private val BARE_URL_REGEX = Regex("""(?:[\w-]+\.)+[a-z]{2,}/\S+""", RegexOption.IGNORE_CASE)
 
-        fun extractUrl(text: String?): String? =
-            text?.let { URL_REGEX.find(it)?.value?.trimEnd('.', ',', ')', '"', '\'') }
+        /** Pulls the first link out of shared/pasted text (works for any site). */
+        fun extractUrl(text: String?): String? {
+            if (text.isNullOrBlank()) return null
+            val raw = URL_REGEX.find(text)?.value
+                ?: BARE_URL_REGEX.find(text)?.value?.let { "https://$it" }
+                ?: return null
+            return raw.trimEnd('.', ',', ')', '"', '\'', '」', '>')
+        }
     }
 }

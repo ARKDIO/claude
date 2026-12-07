@@ -92,50 +92,69 @@ class DownloadService : Service() {
             return
         }
 
-        val workDir = File(cacheDir, "downloads").apply {
-            deleteRecursively()
-            mkdirs()
-        }
+        // Wait for a background engine update (started on launch) so we use the newest yt-dlp.
+        Engine.awaitUpdateFinished()
 
+        val workDir = File(cacheDir, "downloads")
+        var lastError: Throwable? = null
         try {
-            running("영상 정보를 가져오는 중이에요…", null)
-            val request = buildRequest(url, mode, quality, workDir)
+            for (attempt in 1..MAX_ATTEMPTS) {
+                if (cancelled) throw CancellationException()
+                workDir.deleteRecursively()
+                workDir.mkdirs()
+                part = 0
+                if (attempt > 1) {
+                    // Sites change often: grab the newest engine before trying again.
+                    running("다른 방법으로 다시 시도하는 중이에요 ($attempt/$MAX_ATTEMPTS)…", null)
+                    if (attempt == 2) Engine.updateQuietly(this)
+                } else {
+                    running("영상 정보를 가져오는 중이에요…", null)
+                }
+                try {
+                    val request = buildRequest(url, mode, quality, workDir, attempt)
+                    YoutubeDL.getInstance().execute(request, PROCESS_ID) { progress, eta, line ->
+                        when {
+                            line.contains("Destination:") && line.startsWith("[download]") -> {
+                                part++
+                                val name = File(line.substringAfter("Destination:").trim()).name
+                                title = name.substringBeforeLast(ID_SEPARATOR, name).ifBlank { title }
+                                running(stageLabel(mode, part), 0f, -1)
+                            }
 
-            YoutubeDL.getInstance().execute(request, PROCESS_ID) { progress, eta, line ->
-                when {
-                    line.contains("Destination:") && line.startsWith("[download]") -> {
-                        part++
-                        val name = File(line.substringAfter("Destination:").trim()).name
-                        title = name.substringBeforeLast(ID_SEPARATOR, name).ifBlank { title }
-                        running(stageLabel(mode, part), 0f, -1)
+                            line.startsWith("[Merger]") -> running("영상과 소리를 합치는 중이에요…", null)
+                            line.startsWith("[ExtractAudio]") -> running("오디오를 정리하는 중이에요…", null)
+                            line.startsWith("[download]") && progress >= 0f ->
+                                running(stageLabel(mode, part), progress.coerceIn(0f, 100f), eta)
+                        }
                     }
+                    if (cancelled) throw CancellationException()
 
-                    line.startsWith("[Merger]") -> running("영상과 소리를 합치는 중이에요…", null)
-                    line.startsWith("[ExtractAudio]") -> running("오디오를 정리하는 중이에요…", null)
-                    line.startsWith("[download]") && progress >= 0f ->
-                        running(stageLabel(mode, part), progress.coerceIn(0f, 100f), eta)
+                    val output = workDir.listFiles()
+                        ?.filter { it.isFile && it.length() > 0 && !isTempFile(it.name) }
+                        ?.maxByOrNull { it.length() }
+                        ?: throw IllegalStateException("다운로드된 파일을 찾지 못했어요")
+
+                    val cleanTitle = output.name.substringBeforeLast(ID_SEPARATOR, output.nameWithoutExtension)
+                        .ifBlank { "video" }
+                    title = cleanTitle
+                    running("저장하는 중이에요…", null)
+                    val saved = MediaSaver.save(
+                        context = this,
+                        source = output,
+                        displayName = "$cleanTitle.${output.extension}",
+                        isVideo = mode == Mode.VIDEO,
+                    )
+                    val done = DownloadStatus.Done(cleanTitle, saved.uri, saved.mime, saved.location)
+                    DownloadCenter.set(done)
+                    notifyDone(done)
+                    return
+                } catch (e: Throwable) {
+                    if (cancelled || e is CancellationException || e is YoutubeDL.CanceledException) throw e
+                    lastError = e
+                    if (!isRetryable(e)) break
                 }
             }
-
-            if (cancelled) throw CancellationException()
-
-            val output = workDir.listFiles()
-                ?.filter { it.isFile && it.length() > 0 && !isTempFile(it.name) }
-                ?.maxByOrNull { it.length() }
-                ?: throw IllegalStateException("다운로드된 파일을 찾지 못했어요")
-
-            val cleanTitle = output.name.substringBeforeLast(ID_SEPARATOR, output.nameWithoutExtension)
-            title = cleanTitle
-            running("저장하는 중이에요…", null)
-            val saved = MediaSaver.save(
-                context = this,
-                source = output,
-                displayName = "$cleanTitle.${output.extension}",
-                isVideo = mode == Mode.VIDEO,
-            )
-            val done = DownloadStatus.Done(cleanTitle, saved.uri, saved.mime, saved.location)
-            DownloadCenter.set(done)
-            notifyDone(done)
+            fail(friendlyError(lastError ?: IllegalStateException("알 수 없는 오류")))
         } catch (e: Throwable) {
             if (cancelled || e is CancellationException || e is YoutubeDL.CanceledException) {
                 DownloadCenter.set(DownloadStatus.Failed("다운로드를 취소했어요"))
@@ -147,13 +166,52 @@ class DownloadService : Service() {
         }
     }
 
-    private fun buildRequest(url: String, mode: Mode, quality: Quality, workDir: File): YoutubeDLRequest {
-        val template = "${workDir.absolutePath}/%(title).150B$ID_SEPARATOR%(id)s.%(ext)s"
+    /** Errors that no retry can fix. */
+    private fun isRetryable(e: Throwable): Boolean {
+        val m = e.message ?: return true
+        return listOf(
+            "Private video", "private account", "Video unavailable", "This video has been removed",
+            "There is no video in this post", "members-only", "age-restricted",
+        ).none { m.contains(it, ignoreCase = true) }
+    }
+
+    /**
+     * Works for any site yt-dlp supports (YouTube, Shorts, Instagram Reels, TikTok, X, …).
+     * Later attempts add fallbacks: IPv4 only (fixes many HTTP 403s), alternative YouTube
+     * clients, and finally a single pre-merged file if merging separate streams keeps failing.
+     */
+    private fun buildRequest(
+        url: String, mode: Mode, quality: Quality, workDir: File, attempt: Int,
+    ): YoutubeDLRequest {
+        // Instagram/TikTok titles are often long captions; keep file names short.
+        val template = "${workDir.absolutePath}/%(title).80B$ID_SEPARATOR%(id)s.%(ext)s"
         return YoutubeDLRequest(url).apply {
             addOption("--no-playlist")
             addOption("--no-mtime")
             addOption("--newline")
+            addOption("--retries", 5)
+            addOption("--fragment-retries", 5)
             addOption("-o", template)
+            if (attempt >= 2) {
+                addOption("--force-ipv4")
+                addOption("--extractor-args", "youtube:player_client=default,tv,web_safari,mweb")
+            }
+            if (attempt >= 3) {
+                // Last resort: best single file that already contains video + audio.
+                when (mode) {
+                    Mode.VIDEO -> addOption("-f", "b/bv*+ba")
+                    Mode.AUDIO -> {
+                        addOption("-f", "ba/b")
+                        addOption("-x")
+                        addOption("--audio-format", "m4a")
+                    }
+                }
+                if (mode == Mode.VIDEO) {
+                    quality.maxRes?.let { addOption("-S", "res:$it") }
+                    addOption("--merge-output-format", "mp4")
+                }
+                return@apply
+            }
             when (mode) {
                 Mode.VIDEO -> {
                     // Best video stream (within the chosen limit) + best audio, merged into
@@ -212,10 +270,18 @@ class DownloadService : Service() {
         val errorLine = raw.lines().lastOrNull { it.contains("ERROR") }?.substringAfter("ERROR:")?.trim()
         val msg = errorLine ?: raw.lines().lastOrNull { it.isNotBlank() } ?: raw
         return when {
-            msg.contains("Unsupported URL", true) -> "지원하지 않는 주소예요. 유튜브 링크를 확인해 주세요"
+            msg.contains("Unsupported URL", true) -> "지원하지 않는 사이트예요. 링크를 확인해 주세요"
             msg.contains("Sign in to confirm", true) ->
-                "유튜브가 로그인 확인을 요구하고 있어요. 잠시 후 다시 시도하거나 '엔진 업데이트'를 눌러 주세요"
+                "유튜브가 로그인 확인을 요구하고 있어요. 잠시 후 다시 시도해 주세요"
+            msg.contains("login required", true) || msg.contains("rate-limit", true) ||
+                msg.contains("private account", true) ->
+                "로그인이 필요한 게시물이에요 (비공개 계정이거나 잠시 제한됐어요)"
+            msg.contains("There is no video", true) || msg.contains("No video formats", true) ->
+                "영상이 없는 게시물이에요 (사진은 받을 수 없어요)"
             msg.contains("Private video", true) -> "비공개 영상이라 받을 수 없어요"
+            msg.contains("Video unavailable", true) -> "삭제됐거나 볼 수 없는 영상이에요"
+            msg.contains("HTTP Error 403", true) ->
+                "사이트가 다운로드를 막았어요. 잠시 후 다시 시도해 주세요"
             msg.contains("Unable to resolve host", true) || msg.contains("Network", true) ->
                 "인터넷 연결을 확인해 주세요"
             else -> msg.take(300)
@@ -250,7 +316,7 @@ class DownloadService : Service() {
         )
         return NotificationCompat.Builder(this, App.CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_stat_download)
-            .setContentTitle(s?.title ?: "유튜브 다운로드")
+            .setContentTitle(s?.title ?: "다운로드")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -295,6 +361,7 @@ class DownloadService : Service() {
         private const val ID_SEPARATOR = " ~"
         private const val NOTIFICATION_PROGRESS = 1
         private const val NOTIFICATION_RESULT = 2
+        private const val MAX_ATTEMPTS = 3
 
         fun start(context: Context, url: String, mode: Mode, quality: Quality) {
             val intent = Intent(context, DownloadService::class.java)
