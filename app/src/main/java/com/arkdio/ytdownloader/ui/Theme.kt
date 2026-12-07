@@ -10,7 +10,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-/** Clean fintech-style palette: white surfaces, grey fills, one blue accent. */
+/** Clean fintech-style palette: white surfaces, grey fills, one black accent (field names kept). */
 @Immutable
 data class Palette(
     val bg: Color,
@@ -30,8 +30,8 @@ private val Light = Palette(
     title = Color(0xFF191F28),
     body = Color(0xFF4E5968),
     sub = Color(0xFF8B95A1),
-    blue = Color(0xFF3182F6),
-    blueSoft = Color(0xFFE8F3FF),
+    blue = Color(0xFF191F28),       // accent: black
+    blueSoft = Color(0xFFE5E8EB),
     onBlue = Color.White,
     red = Color(0xFFF04452),
 )
@@ -42,9 +42,9 @@ private val Dark = Palette(
     title = Color(0xFFFFFFFF),
     body = Color(0xFFC3C3C6),
     sub = Color(0xFF7E7E87),
-    blue = Color(0xFF3182F6),
-    blueSoft = Color(0xFF1E2B44),
-    onBlue = Color.White,
+    blue = Color(0xFFFFFFFF),       // accent: inverted to white on dark backgrounds
+    blueSoft = Color(0xFF3A3A44),
+    onBlue = Color(0xFF191F28),
     red = Color(0xFFF04452),
 )
 
