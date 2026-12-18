@@ -1,0 +1,730 @@
+package com.personal.cleanview
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ListView
+import android.widget.PopupMenu
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.URLEncoder
+
+class MainActivity : Activity() {
+
+    private data class Fav(val title: String, val url: String)
+
+    private lateinit var web: WebView
+    private lateinit var urlBar: EditText
+    private lateinit var btnFav: TextView
+    private lateinit var btnHide: TextView
+    private lateinit var loadingBar: View
+    private lateinit var overlay: HideOverlayView
+
+    private lateinit var prefs: SharedPreferences
+    private lateinit var hidePrefs: SharedPreferences
+    private lateinit var jsSelect: String
+    private lateinit var jsInject: String
+
+    @Volatile
+    private var adBlock = true
+    private var hideMode = false
+    private var lastToastAt = 0L
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    // ───────────────────────── 생명주기 ─────────────────────────
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
+        setContentView(R.layout.activity_main)
+
+        prefs = getSharedPreferences("cleanview", MODE_PRIVATE)
+        hidePrefs = getSharedPreferences("hide_rules", MODE_PRIVATE)
+        adBlock = prefs.getBoolean(KEY_ADBLOCK, true)
+        jsSelect = assets.open("cv_select.js").bufferedReader().use { it.readText() }.trim()
+        jsInject = assets.open("cv_inject.js").bufferedReader().use { it.readText() }.trim()
+
+        web = findViewById(R.id.webView)
+        urlBar = findViewById(R.id.urlBar)
+        btnFav = findViewById(R.id.btnFav)
+        btnHide = findViewById(R.id.btnHide)
+        loadingBar = findViewById(R.id.loadingBar)
+        overlay = findViewById(R.id.hideOverlay)
+
+        setupWebView()
+        setupBar()
+
+        val intentUrl = viewUrl(intent)
+        when {
+            intentUrl != null -> web.loadUrl(intentUrl)
+            savedInstanceState != null && web.restoreState(savedInstanceState) != null -> Unit
+            else -> web.loadUrl(prefs.getString(KEY_LAST_URL, null) ?: HOME)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewUrl(intent)?.let {
+            setHideMode(false)
+            web.loadUrl(it)
+        }
+    }
+
+    private fun viewUrl(i: Intent?): String? {
+        if (i?.action != Intent.ACTION_VIEW) return null
+        val u = i.data ?: return null
+        return if (u.scheme == "http" || u.scheme == "https") u.toString() else null
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.onResume()
+    }
+
+    override fun onPause() {
+        saveLastUrl(web.url)
+        CookieManager.getInstance().flush()
+        web.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when {
+            customView != null -> web.webChromeClient?.onHideCustomView()
+            hideMode -> setHideMode(false)
+            urlBar.hasFocus() -> leaveUrlBar()
+            web.canGoBack() -> web.goBack()
+            else -> super.onBackPressed()
+        }
+    }
+
+    // ───────────────────────── 상단 바 ─────────────────────────
+
+    private fun setupBar() {
+        findViewById<View>(R.id.btnBack).setOnClickListener {
+            if (web.canGoBack()) web.goBack()
+        }
+
+        urlBar.setOnEditorActionListener { _, actionId, event ->
+            val enter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER &&
+                event.action == KeyEvent.ACTION_DOWN
+            if (actionId == EditorInfo.IME_ACTION_GO || enter) {
+                val input = urlBar.text.toString().trim()
+                leaveUrlBar()
+                if (input.isNotEmpty()) web.loadUrl(toUrl(input))
+                true
+            } else false
+        }
+        urlBar.setOnFocusChangeListener { _, has ->
+            if (!has) urlBar.setText(web.url ?: "")
+        }
+
+        btnFav.setOnClickListener { showFavorites() }
+        btnFav.setOnLongClickListener { toggleFavorite(); true }
+        btnHide.setOnClickListener { setHideMode(!hideMode) }
+        findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
+
+        overlay.onSelect = { r ->
+            val js = "$jsSelect(${r.left},${r.top},${r.right},${r.bottom},${web.width})"
+            val host = hostKey(web.url)
+            web.evaluateJavascript(js) { res ->
+                val found = try { JSONArray(res) } catch (e: Exception) { JSONArray() }
+                if (found.length() == 0) {
+                    toast("숨길 요소를 찾지 못했어요. 조금 더 딱 맞게 드래그해 보세요")
+                } else {
+                    if (host != null) {
+                        val rules = loadRules(host)
+                        for (i in 0 until found.length()) {
+                            val s = found.optString(i)
+                            if (s.isNotEmpty() && s !in rules) rules.add(s)
+                        }
+                        saveRules(host, rules)
+                    }
+                    toast("${found.length()}개 숨겼어요")
+                }
+            }
+        }
+    }
+
+    private fun leaveUrlBar() {
+        urlBar.clearFocus()
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(urlBar.windowToken, 0)
+        web.requestFocus()
+    }
+
+    /** 주소 형태면 주소로, 아니면 구글 검색 */
+    private fun toUrl(input: String): String {
+        if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*").matches(input)) return input
+        if (input.startsWith("about:") || input.startsWith("data:")) return input
+        val looksLikeHost = !input.contains(' ') &&
+            Regex("^(localhost|[\\w-]+(\\.[\\w-]+)+)(:\\d+)?([/?#].*)?$").matches(input)
+        return if (looksLikeHost) "https://$input"
+        else "https://www.google.com/search?q=" + URLEncoder.encode(input, "UTF-8")
+    }
+
+    private fun showProgress(p: Int) {
+        if (p >= 100) {
+            loadingBar.visibility = View.INVISIBLE
+        } else {
+            loadingBar.pivotX = 0f
+            loadingBar.scaleX = p.coerceAtLeast(5) / 100f
+            loadingBar.visibility = View.VISIBLE
+        }
+    }
+
+    private fun onUrlChanged(url: String?) {
+        if (!urlBar.hasFocus()) urlBar.setText(url ?: "")
+        updateStar()
+        saveLastUrl(url)
+    }
+
+    private fun saveLastUrl(url: String?) {
+        if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+            prefs.edit().putString(KEY_LAST_URL, url).apply()
+        }
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    /** 차단 알림은 연달아 뜨지 않게 간격을 둠 */
+    private fun blockedToast(msg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastToastAt < 2500) return
+        lastToastAt = now
+        toast(msg)
+    }
+
+    // ───────────────────────── 메뉴 ─────────────────────────
+
+    private fun showMenu(anchor: View) {
+        val host = hostKey(web.url)
+        val count = if (host != null) loadRules(host).size else 0
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 1, 0, "새로고침")
+        menu.menu.add(0, 2, 1, "앞으로").isEnabled = web.canGoForward()
+        menu.menu.add(0, 3, 2, "마지막 숨김 되돌리기").isEnabled = count > 0
+        menu.menu.add(0, 4, 3, "이 사이트 숨김 초기화 (${count}개)").isEnabled = count > 0
+        menu.menu.add(0, 5, 4, if (adBlock) "광고 서버 차단: 켜짐" else "광고 서버 차단: 꺼짐")
+        menu.menu.add(0, 6, 5, "즐겨찾기 목록")
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> web.reload()
+                2 -> web.goForward()
+                3 -> if (host != null) {
+                    val rules = loadRules(host)
+                    if (rules.isNotEmpty()) {
+                        rules.removeAt(rules.size - 1)
+                        saveRules(host, rules)
+                        toast("마지막 숨김을 되돌렸어요")
+                        web.reload()
+                    }
+                }
+                4 -> if (host != null) {
+                    AlertDialog.Builder(this)
+                        .setMessage("이 사이트에서 숨긴 ${count}개를 모두 되살릴까요?")
+                        .setPositiveButton("초기화") { _, _ ->
+                            saveRules(host, mutableListOf())
+                            toast("숨김을 초기화했어요")
+                            web.reload()
+                        }
+                        .setNegativeButton("취소", null)
+                        .show()
+                }
+                5 -> {
+                    adBlock = !adBlock
+                    prefs.edit().putBoolean(KEY_ADBLOCK, adBlock).apply()
+                    toast(if (adBlock) "광고 서버 차단을 켰어요" else "광고 서버 차단을 껐어요")
+                    web.reload()
+                }
+                6 -> showFavorites()
+            }
+            true
+        }
+        menu.show()
+    }
+
+    // ───────────────────────── 즐겨찾기 ─────────────────────────
+
+    private fun loadFavs(): MutableList<Fav> {
+        val out = mutableListOf<Fav>()
+        try {
+            val arr = JSONArray(prefs.getString(KEY_FAVS, "[]"))
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(Fav(o.optString("title"), o.optString("url")))
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    private fun saveFavs(list: List<Fav>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("title", it.title).put("url", it.url)) }
+        prefs.edit().putString(KEY_FAVS, arr.toString()).apply()
+    }
+
+    private fun isFavorite(url: String?) = url != null && loadFavs().any { it.url == url }
+
+    private fun toggleFavorite() {
+        val url = web.url
+        if (url.isNullOrEmpty() || url == "about:blank") {
+            toast("추가할 페이지가 없어요")
+            return
+        }
+        val list = loadFavs()
+        if (list.any { it.url == url }) {
+            list.removeAll { it.url == url }
+            toast("즐겨찾기에서 뺐어요")
+        } else {
+            list.add(Fav(web.title?.takeIf { it.isNotBlank() } ?: url, url))
+            toast("즐겨찾기에 추가했어요")
+        }
+        saveFavs(list)
+        updateStar()
+    }
+
+    private fun updateStar() {
+        if (isFavorite(web.url)) {
+            btnFav.text = "★"
+            btnFav.setTextColor(Color.rgb(255, 214, 0))
+        } else {
+            btnFav.text = "☆"
+            btnFav.setTextColor(Color.WHITE)
+        }
+    }
+
+    private fun showFavorites() {
+        val list = loadFavs()
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = list.size
+            override fun getItem(position: Int) = list[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val v = convertView ?: layoutInflater.inflate(
+                    android.R.layout.simple_list_item_2, parent, false
+                )
+                val f = list[position]
+                v.findViewById<TextView>(android.R.id.text1).apply {
+                    text = f.title
+                    typeface = Typeface.DEFAULT_BOLD
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                v.findViewById<TextView>(android.R.id.text2).apply {
+                    text = f.url
+                    textSize = 11f
+                    setTextColor(Color.rgb(140, 140, 140))
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                return v
+            }
+        }
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("즐겨찾기")
+            .setPositiveButton(
+                if (isFavorite(web.url)) "현재 페이지 빼기" else "현재 페이지 추가"
+            ) { _, _ -> toggleFavorite() }
+            .setNegativeButton("닫기", null)
+
+        if (list.isEmpty()) {
+            builder.setMessage("아직 즐겨찾기가 없어요").show()
+            return
+        }
+
+        val lv = ListView(this)
+        lv.adapter = adapter
+        val dlg = builder.setView(lv).create()
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            dlg.dismiss()
+            web.loadUrl(list[pos].url)
+        }
+        lv.setOnItemLongClickListener { _, _, pos, _ ->
+            val f = list[pos]
+            AlertDialog.Builder(this)
+                .setMessage("\"${f.title}\"\n즐겨찾기에서 삭제할까요?")
+                .setPositiveButton("삭제") { _, _ ->
+                    list.removeAll { it.url == f.url }
+                    saveFavs(list)
+                    adapter.notifyDataSetChanged()
+                    updateStar()
+                    if (list.isEmpty()) dlg.dismiss()
+                }
+                .setNegativeButton("취소", null)
+                .show()
+            true
+        }
+        dlg.show()
+    }
+
+    // ───────────────────────── 숨김 규칙 ─────────────────────────
+
+    private fun setHideMode(on: Boolean) {
+        if (hideMode == on) return
+        hideMode = on
+        overlay.visibility = if (on) View.VISIBLE else View.GONE
+        btnHide.setTextColor(if (on) Color.rgb(255, 59, 48) else Color.WHITE)
+        if (on) leaveUrlBar()
+    }
+
+    private fun hostKey(url: String?): String? {
+        if (url == null) return null
+        val h = try { Uri.parse(url).host } catch (_: Exception) { null } ?: return null
+        return h.lowercase().removePrefix("www.").ifEmpty { null }
+    }
+
+    private fun loadRules(host: String): MutableList<String> {
+        val out = mutableListOf<String>()
+        try {
+            val arr = JSONArray(hidePrefs.getString(host, "[]"))
+            for (i in 0 until arr.length()) out.add(arr.getString(i))
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    private fun saveRules(host: String, rules: List<String>) {
+        if (rules.isEmpty()) hidePrefs.edit().remove(host).apply()
+        else hidePrefs.edit().putString(host, JSONArray(rules).toString()).apply()
+    }
+
+    /** 저장된 선택자를 현재 문서에 주입 (로딩 중 여러 번 호출됨) */
+    private fun injectHide(url: String?) {
+        val host = hostKey(url) ?: return
+        val raw = hidePrefs.getString(host, null) ?: return
+        web.evaluateJavascript("$jsInject($raw)", null)
+    }
+
+    // ───────────────────────── WebView ─────────────────────────
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(web, true)
+
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = true
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            userAgentString = userAgentString.replace("; wv", "")
+        }
+        web.setBackgroundColor(Color.BLACK)
+
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                showProgress(5)
+                onUrlChanged(url)
+                injectHide(url)
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                injectHide(url)
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                showProgress(100)
+                injectHide(url)
+                onUrlChanged(view.url)
+                CookieManager.getInstance().flush()
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                onUrlChanged(url)
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                when ((uri.scheme ?: "").lowercase()) {
+                    "http", "https", "about", "data", "blob", "javascript" -> return false
+                    "tel", "mailto", "sms" -> {
+                        if (request.hasGesture()) {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            } catch (_: Exception) {
+                                toast("열 수 있는 앱이 없어요")
+                            }
+                        }
+                        return true
+                    }
+                    else -> {
+                        blockedToast("외부 앱 실행을 차단했어요")
+                        return true
+                    }
+                }
+            }
+
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (!adBlock || request.isForMainFrame) return null
+                val host = request.url.host?.lowercase() ?: return null
+                return if (isAdHost(host)) emptyResponse() else null
+            }
+        }
+
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                showProgress(newProgress)
+                if (newProgress in 30..99) injectHide(view.url)
+            }
+
+            override fun onCreateWindow(
+                view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message
+            ): Boolean {
+                if (!isUserGesture) {
+                    blockedToast("팝업을 차단했어요")
+                    return false
+                }
+                // 새 창이 어디로 가려는지 임시 WebView로 주소만 받아낸 뒤 판단
+                val probe = WebView(this@MainActivity)
+                var handled = false
+                fun decide(target: String?) {
+                    if (handled) return
+                    handled = true
+                    handler.post {
+                        probe.stopLoading()
+                        probe.destroy()
+                        val cur = web.url
+                        if (target != null && isHttp(target) && sameSite(cur, target)) {
+                            web.loadUrl(target)
+                        } else {
+                            blockedToast("새 창을 차단했어요")
+                        }
+                    }
+                }
+                probe.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                        decide(r.url.toString())
+                        return true
+                    }
+
+                    override fun onPageStarted(v: WebView, url: String?, favicon: Bitmap?) {
+                        if (url != null && url != "about:blank") decide(url)
+                    }
+                }
+                handler.postDelayed({ decide(null) }, 4000)
+                (resultMsg.obj as WebView.WebViewTransport).webView = probe
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onShowFileChooser(
+                view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(params.createIntent(), REQ_FILE)
+                    true
+                } catch (_: Exception) {
+                    fileCallback = null
+                    toast("파일 선택 앱을 열 수 없어요")
+                    false
+                }
+            }
+
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                if (customView != null) {
+                    callback.onCustomViewHidden()
+                    return
+                }
+                customView = view
+                customViewCallback = callback
+                view.setBackgroundColor(Color.BLACK)
+                (window.decorView as FrameLayout).addView(
+                    view, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            }
+
+            override fun onHideCustomView() {
+                val v = customView ?: return
+                (window.decorView as FrameLayout).removeView(v)
+                customView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        }
+
+        web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            startDownload(url, userAgent, contentDisposition, mimeType)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_FILE) {
+            fileCallback?.onReceiveValue(
+                WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+            )
+            fileCallback = null
+        } else {
+            @Suppress("DEPRECATION")
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    private fun startDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?) {
+        if (!isHttp(url)) {
+            toast("이 형식의 다운로드는 지원하지 않아요")
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 2)
+            toast("저장 권한을 허용한 뒤 다시 받아주세요")
+            return
+        }
+        try {
+            val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            val req = DownloadManager.Request(Uri.parse(url)).apply {
+                CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
+                if (!userAgent.isNullOrEmpty()) addRequestHeader("User-Agent", userAgent)
+                web.url?.let { addRequestHeader("Referer", it) }
+                if (!mimeType.isNullOrEmpty()) setMimeType(mimeType)
+                setTitle(name)
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            }
+            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+            toast("다운로드를 시작했어요: $name")
+        } catch (e: Exception) {
+            toast("다운로드에 실패했어요")
+        }
+    }
+
+    // ───────────────────────── 도메인 판별 ─────────────────────────
+
+    private fun isHttp(url: String) = url.startsWith("http://") || url.startsWith("https://")
+
+    private fun sameSite(a: String?, b: String?): Boolean {
+        val ha = try { Uri.parse(a ?: return false).host } catch (_: Exception) { null } ?: return false
+        val hb = try { Uri.parse(b ?: return false).host } catch (_: Exception) { null } ?: return false
+        return baseDomain(ha) == baseDomain(hb)
+    }
+
+    companion object {
+        private const val HOME = "https://www.google.com"
+        private const val KEY_LAST_URL = "last_url"
+        private const val KEY_FAVS = "favorites"
+        private const val KEY_ADBLOCK = "adblock"
+        private const val REQ_FILE = 1
+
+        private val SECOND_LEVEL = setOf(
+            "co", "or", "ne", "go", "ac", "re", "pe", "com", "net", "org", "edu", "gov", "mil",
+            "es", "ms", "hs", "kg", "sc"
+        )
+
+        /** 기본 도메인: example.com, example.co.kr 처럼 2단계 도메인 고려 */
+        fun baseDomain(host: String): String {
+            val h = host.lowercase().trimEnd('.')
+            if (h.contains(':') || Regex("^[0-9.]+$").matches(h)) return h // IP
+            val p = h.split('.')
+            if (p.size <= 2) return h
+            val tld = p[p.size - 1]
+            val sld = p[p.size - 2]
+            val n = if (tld.length == 2 && sld in SECOND_LEVEL) 3 else 2
+            return p.takeLast(n).joinToString(".")
+        }
+
+        private val AD_HOSTS = listOf(
+            "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+            "adservice.google.com", "adservice.google.co.kr", "2mdn.net", "googletagservices.com",
+            "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "mgid.com", "revcontent.com",
+            "popads.net", "popcash.net", "propellerads.com", "propellerclick.com",
+            "adsterra.com", "adsterratools.com", "exoclick.com", "exosrv.com", "exdynsrv.com",
+            "juicyads.com", "trafficjunky.net", "clickadu.com", "hilltopads.net", "onclickads.net",
+            "adnxs.com", "amazon-adsystem.com", "adsrvr.org", "pubmatic.com", "rubiconproject.com",
+            "openx.net", "smartadserver.com", "adform.net", "moatads.com", "media.net",
+            "mobon.net", "dable.io", "realclick.co.kr", "adop.cc", "cauly.co.kr", "cauly.net",
+            "adcr.naver.com", "widerplanet.com", "tenping.kr", "adpopcorn.com", "igaworks.com",
+            "adpies.com", "adinc.kr", "linkprice.com", "interworksmedia.co.kr", "ads-twitter.com",
+            "display.ad.daum.net", "adfit.kakao.com", "admixer.co.kr", "nasmedia.co.kr"
+        )
+
+        fun isAdHost(host: String): Boolean =
+            AD_HOSTS.any { host == it || host.endsWith(".$it") }
+
+        private fun emptyResponse() =
+            WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    }
+}
