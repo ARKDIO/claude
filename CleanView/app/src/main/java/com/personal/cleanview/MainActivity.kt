@@ -59,6 +59,14 @@ class MainActivity : Activity() {
     private lateinit var hidePrefs: SharedPreferences
     private lateinit var jsSelect: String
     private lateinit var jsInject: String
+    private lateinit var jsVideo: String
+
+    // 영상 다운로드용: 마지막 터치 위치, 두 손가락 누르기 상태, 페이지에서 감지된 영상 주소
+    private var lastX = 0f
+    private var lastY = 0f
+    private var twoValid = false
+    private val twoStart = FloatArray(4)
+    private val mediaUrls = ArrayList<String>()
 
     @Volatile
     private var adBlock = true
@@ -84,6 +92,7 @@ class MainActivity : Activity() {
         adBlock = prefs.getBoolean(KEY_ADBLOCK, true)
         jsSelect = assets.open("cv_select.js").bufferedReader().use { it.readText() }.trim()
         jsInject = assets.open("cv_inject.js").bufferedReader().use { it.readText() }.trim()
+        jsVideo = assets.open("cv_video.js").bufferedReader().use { it.readText() }.trim()
 
         web = findViewById(R.id.webView)
         urlBar = findViewById(R.id.urlBar)
@@ -485,6 +494,7 @@ class MainActivity : Activity() {
 
         web.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                synchronized(mediaUrls) { mediaUrls.clear() }
                 showProgress(5)
                 onUrlChanged(url)
                 injectHide(url)
@@ -527,8 +537,18 @@ class MainActivity : Activity() {
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (!adBlock || request.isForMainFrame) return null
+                if (request.isForMainFrame) return null
                 val host = request.url.host?.lowercase() ?: return null
+                val path = request.url.path?.lowercase() ?: ""
+                if (VIDEO_EXT.any { path.endsWith(it) }) {
+                    synchronized(mediaUrls) {
+                        val u = request.url.toString()
+                        mediaUrls.remove(u)
+                        mediaUrls.add(u)
+                        if (mediaUrls.size > 10) mediaUrls.removeAt(0)
+                    }
+                }
+                if (!adBlock) return null
                 return if (isAdHost(host)) emptyResponse() else null
             }
         }
@@ -624,9 +644,97 @@ class MainActivity : Activity() {
             }
         }
 
+        setupVideoGestures()
+
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             startDownload(url, userAgent, contentDisposition, mimeType)
         }
+    }
+
+    // ───────────────────────── 영상 다운로드 ─────────────────────────
+
+    /** 영상을 길게 누르거나 두 손가락으로 누르면 다운로드 여부를 물어봄 */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupVideoGestures() {
+        val slop = 24 * resources.displayMetrics.density
+        web.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    lastX = e.x; lastY = e.y; twoValid = false
+                }
+                android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                    twoValid = e.pointerCount == 2
+                    if (twoValid) {
+                        twoStart[0] = e.getX(0); twoStart[1] = e.getY(0)
+                        twoStart[2] = e.getX(1); twoStart[3] = e.getY(1)
+                    }
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (e.pointerCount == 1) {
+                        lastX = e.x; lastY = e.y
+                    } else if (twoValid && e.pointerCount == 2) {
+                        // 손가락이 움직이면 확대/축소 동작이므로 취소
+                        for (i in 0..1) {
+                            if (Math.abs(e.getX(i) - twoStart[i * 2]) > slop ||
+                                Math.abs(e.getY(i) - twoStart[i * 2 + 1]) > slop
+                            ) twoValid = false
+                        }
+                    }
+                }
+                android.view.MotionEvent.ACTION_POINTER_UP -> {
+                    if (twoValid && e.pointerCount == 2) {
+                        twoValid = false
+                        checkVideoAt((twoStart[0] + twoStart[2]) / 2, (twoStart[1] + twoStart[3]) / 2, true)
+                    }
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> twoValid = false
+            }
+            false
+        }
+        web.setOnLongClickListener {
+            checkVideoAt(lastX, lastY, false)
+            false
+        }
+    }
+
+    private fun checkVideoAt(x: Float, y: Float, twoFinger: Boolean) {
+        if (hideMode) return
+        web.evaluateJavascript("$jsVideo($x,$y,${web.width},$twoFinger)") { res ->
+            val o = try { JSONObject(res) } catch (_: Exception) { null }
+            val detected = synchronized(mediaUrls) { mediaUrls.lastOrNull() }
+            when (o?.optString("t")) {
+                "url" -> {
+                    val u = o.optString("u")
+                    val lower = u.substringBefore('?').lowercase()
+                    if (!isHttp(u) || lower.endsWith(".m3u8") || lower.endsWith(".mpd")) {
+                        toast("스트리밍 방식 영상이라 저장할 수 없어요")
+                    } else confirmVideoDownload(u)
+                }
+                // 다른 출처 iframe 안의 영상은 직접 못 읽으므로, 페이지가 불러온 영상 파일 주소를 사용
+                "iframe", "none" ->
+                    if (detected != null) confirmVideoDownload(detected)
+                    else if (twoFinger) toast("저장할 수 있는 영상을 찾지 못했어요")
+                "blob" -> toast("스트리밍 방식 영상이라 저장할 수 없어요")
+                else -> if (twoFinger) toast("저장할 수 있는 영상을 찾지 못했어요")
+            }
+        }
+    }
+
+    private fun confirmVideoDownload(url: String) {
+        val ext = url.substringBefore('?').substringAfterLast('.', "").lowercase()
+        val mime = when (ext) {
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            else -> "video/mp4"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("영상 다운로드")
+            .setMessage(url)
+            .setPositiveButton("다운로드") { _, _ ->
+                startDownload(url, web.settings.userAgentString, null, mime)
+            }
+            .setNegativeButton("취소", null)
+            .show()
     }
 
     @Deprecated("Deprecated in Java")
@@ -688,6 +796,8 @@ class MainActivity : Activity() {
         private const val KEY_FAVS = "favorites"
         private const val KEY_ADBLOCK = "adblock"
         private const val REQ_FILE = 1
+
+        private val VIDEO_EXT = listOf(".mp4", ".webm", ".m4v", ".mov")
 
         private val SECOND_LEVEL = setOf(
             "co", "or", "ne", "go", "ac", "re", "pe", "com", "net", "org", "edu", "gov", "mil",
