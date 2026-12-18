@@ -340,22 +340,52 @@ class MainActivity : Activity() {
 
     private fun isFavorite(url: String?) = url != null && loadFavs().any { it.url == url }
 
-    /** 현재 페이지를 즐겨찾기에 추가. 추가됐으면 true */
-    private fun addCurrentToFavs(list: MutableList<Fav>): Boolean {
+    /** 이름 입력창. 확인하면 입력한 이름을 넘겨줌 */
+    private fun askFavName(title: String, initial: String, onDone: (String) -> Unit) {
+        val d = resources.displayMetrics.density
+        val input = EditText(this).apply {
+            setText(initial)
+            setSingleLine()
+            hint = "이름"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(120, 120, 120))
+            selectAll()
+        }
+        val box = FrameLayout(this).apply {
+            setPadding((22 * d).toInt(), (8 * d).toInt(), (22 * d).toInt(), 0)
+            addView(input)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("저장") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) toast("이름을 입력해 주세요") else onDone(name)
+            }
+            .setNegativeButton("취소", null)
+            .create()
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.show()
+        input.requestFocus()
+    }
+
+    /** 현재 페이지를 이름을 입력받아 즐겨찾기에 추가 */
+    private fun addCurrentToFavs(list: MutableList<Fav>, onAdded: () -> Unit) {
         val url = web.url
         if (url.isNullOrEmpty() || url == "about:blank") {
             toast("추가할 페이지가 없어요")
-            return false
+            return
         }
         if (list.any { it.url == url }) {
             toast("이미 즐겨찾기에 있어요")
-            return false
+            return
         }
-        list.add(Fav(web.title?.takeIf { it.isNotBlank() } ?: url, url))
-        saveFavs(list)
-        updateStar()
-        toast("즐겨찾기에 추가했어요")
-        return true
+        askFavName("즐겨찾기 이름", web.title?.takeIf { it.isNotBlank() } ?: "") { name ->
+            list.add(Fav(name, url))
+            saveFavs(list)
+            updateStar()
+            onAdded()
+        }
     }
 
     private fun updateStar() {
@@ -375,26 +405,24 @@ class MainActivity : Activity() {
             override fun getItem(position: Int) = list[position]
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val v = convertView ?: layoutInflater.inflate(
-                    android.R.layout.simple_list_item_2, parent, false
-                )
-                val f = list[position]
-                v.findViewById<TextView>(android.R.id.text1).apply {
-                    text = f.title
-                    typeface = Typeface.DEFAULT_BOLD
-                    textSize = 15f
-                    setTextColor(Color.WHITE)
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
+                val dd = resources.displayMetrics.density
+                val row = (convertView as? FrameLayout) ?: FrameLayout(this@MainActivity).apply {
+                    setPadding((16 * dd).toInt(), (4 * dd).toInt(), (16 * dd).toInt(), (4 * dd).toInt())
+                    addView(TextView(this@MainActivity).apply {
+                        textSize = 15f
+                        setTextColor(Color.WHITE)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding((16 * dd).toInt(), 0, (16 * dd).toInt(), 0)
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            setColor(Color.rgb(38, 38, 40))
+                            cornerRadius = 12 * dd
+                        }
+                    }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (44 * dd).toInt()))
                 }
-                v.findViewById<TextView>(android.R.id.text2).apply {
-                    text = f.url
-                    textSize = 11f
-                    setTextColor(Color.rgb(140, 140, 140))
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                }
-                return v
+                (row.getChildAt(0) as TextView).text = list[position].title
+                return row
             }
         }
 
@@ -427,6 +455,9 @@ class MainActivity : Activity() {
 
         val lv = ListView(this)
         lv.adapter = adapter
+        lv.divider = null
+        lv.setPadding(0, px(6), 0, px(6))
+        lv.clipToPadding = false
         val empty = TextView(this).apply {
             text = "아직 즐겨찾기가 없어요\n오른쪽 위 + 를 누르면 지금 페이지가 추가돼요"
             setTextColor(Color.rgb(140, 140, 140))
@@ -446,7 +477,7 @@ class MainActivity : Activity() {
             .setNegativeButton("닫기", null)
             .create()
         plus.setOnClickListener {
-            if (addCurrentToFavs(list)) adapter.notifyDataSetChanged()
+            addCurrentToFavs(list) { adapter.notifyDataSetChanged() }
         }
         lv.setOnItemClickListener { _, _, pos, _ ->
             dlg.dismiss()
@@ -455,14 +486,21 @@ class MainActivity : Activity() {
         lv.setOnItemLongClickListener { _, _, pos, _ ->
             val f = list[pos]
             AlertDialog.Builder(this)
-                .setMessage("\"${f.title}\"\n즐겨찾기에서 삭제할까요?")
-                .setPositiveButton("삭제") { _, _ ->
-                    list.removeAll { it.url == f.url }
-                    saveFavs(list)
-                    adapter.notifyDataSetChanged()
-                    updateStar()
+                .setTitle(f.title)
+                .setItems(arrayOf("이름 바꾸기", "삭제")) { _, which ->
+                    if (which == 0) {
+                        askFavName("이름 바꾸기", f.title) { name ->
+                            list[list.indexOf(f)] = Fav(name, f.url)
+                            saveFavs(list)
+                            adapter.notifyDataSetChanged()
+                        }
+                    } else {
+                        list.remove(f)
+                        saveFavs(list)
+                        adapter.notifyDataSetChanged()
+                        updateStar()
+                    }
                 }
-                .setNegativeButton("취소", null)
                 .show()
             true
         }
@@ -737,6 +775,8 @@ class MainActivity : Activity() {
                             .show()
                     }
                 }
+            } catch (e: java.io.FileNotFoundException) {
+                runOnUiThread { toast("새 버전 파일을 찾지 못했어요") }
             } catch (e: Exception) {
                 runOnUiThread { toast("업데이트 확인에 실패했어요. 인터넷 연결을 확인해 주세요") }
             }
