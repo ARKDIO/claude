@@ -68,6 +68,14 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fail++;
   await inject(rules);
   ok(await vis('.ad-wrap') && !(await vis('.top-banner')), '마지막 숨김 되돌리기');
 
+  // 7-2) 팝업만 숨긴 사이트: 남은 전체 화면 막이 터치를 막지 않게 자동 정리
+  await page.reload();
+  await inject(['div.layer']);
+  const topEl = await page.evaluate(() => { const e = document.elementFromPoint(206, 400); return e.id || e.className || e.tagName; });
+  console.log('  center ->', topEl);
+  ok(!(await vis('.dim')) && topEl !== 'dim', '팝업 숨긴 뒤 남은 막이 터치를 막지 않음');
+  ok(await vis('#p2') && await vis('.top-banner') && await vis('#content'), '막 정리 후 본문 보존');
+
   // 8) 확대(핀치줌)+스크롤된 visualViewport 좌표 변환
   await page.reload();
   await page.evaluate(() => Object.defineProperty(window, 'visualViewport', { value: { width: 340, height: 660, offsetLeft: 40, offsetTop: 280 } }));

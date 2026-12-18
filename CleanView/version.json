@@ -1,5 +1,5 @@
 {
-  "versionCode": 4,
-  "versionName": "1.3",
-  "notes": "새 아이콘 (반짝임)"
+  "versionCode": 5,
+  "versionName": "1.4",
+  "notes": "화면 터치가 안 되던 문제 수정, 직접 누른 새 창 링크 열기"
 }

@@ -207,6 +207,7 @@ class MainActivity : Activity() {
                             if (s.isNotEmpty() && s !in rules) rules.add(s)
                         }
                         saveRules(host, rules)
+                        injectHide(web.url)
                     }
                     toast("${found.length()}개 숨겼어요")
                 }
@@ -616,7 +617,10 @@ class MainActivity : Activity() {
                         probe.stopLoading()
                         probe.destroy()
                         val cur = web.url
-                        if (target != null && isHttp(target) && sameSite(cur, target)) {
+                        val targetHost = try { Uri.parse(target).host?.lowercase() } catch (_: Exception) { null }
+                        val allowed = target != null && isHttp(target) &&
+                            (sameSite(cur, target) || (targetHost != null && !isAdHost(targetHost)))
+                        if (allowed && target != null) {
                             web.loadUrl(target)
                         } else {
                             blockedToast("새 창을 차단했어요")
@@ -683,8 +687,6 @@ class MainActivity : Activity() {
                 window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
             }
         }
-
-        setupVideoGestures()
 
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             startDownload(url, userAgent, contentDisposition, mimeType)
@@ -823,47 +825,70 @@ class MainActivity : Activity() {
 
     // ───────────────────────── 영상 다운로드 ─────────────────────────
 
-    /** 영상을 길게 누르거나 두 손가락으로 누르면 다운로드 여부를 물어봄 */
-    @SuppressLint("ClickableViewAccessibility")
-    private fun setupVideoGestures() {
-        val slop = 24 * resources.displayMetrics.density
-        web.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    lastX = e.x; lastY = e.y; twoValid = false
-                }
-                android.view.MotionEvent.ACTION_POINTER_DOWN -> {
-                    twoValid = e.pointerCount == 2
-                    if (twoValid) {
-                        twoStart[0] = e.getX(0); twoStart[1] = e.getY(0)
-                        twoStart[2] = e.getX(1); twoStart[3] = e.getY(1)
-                    }
-                }
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    if (e.pointerCount == 1) {
-                        lastX = e.x; lastY = e.y
-                    } else if (twoValid && e.pointerCount == 2) {
-                        // 손가락이 움직이면 확대/축소 동작이므로 취소
-                        for (i in 0..1) {
-                            if (Math.abs(e.getX(i) - twoStart[i * 2]) > slop ||
-                                Math.abs(e.getY(i) - twoStart[i * 2 + 1]) > slop
-                            ) twoValid = false
-                        }
-                    }
-                }
-                android.view.MotionEvent.ACTION_POINTER_UP -> {
-                    if (twoValid && e.pointerCount == 2) {
-                        twoValid = false
-                        checkVideoAt((twoStart[0] + twoStart[2]) / 2, (twoStart[1] + twoStart[3]) / 2, true)
-                    }
-                }
-                android.view.MotionEvent.ACTION_CANCEL -> twoValid = false
-            }
-            false
+    private val longPressCheck = Runnable { checkVideoAt(lastX, lastY, false) }
+    private var downX = 0f
+    private var downY = 0f
+    private val webLoc = IntArray(2)
+
+    /** 터치는 그대로 WebView에 전달하고, 여기서는 관찰만 함 (WebView 터치 처리에 끼어들지 않음) */
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+        try {
+            watchVideoGesture(e)
+        } catch (_: Exception) {
         }
-        web.setOnLongClickListener {
-            checkVideoAt(lastX, lastY, false)
-            false
+        return super.dispatchTouchEvent(e)
+    }
+
+    /** 영상을 길게 누르거나 두 손가락으로 누르면 다운로드 여부를 물어봄 */
+    private fun watchVideoGesture(e: android.view.MotionEvent) {
+        val slop = 24 * resources.displayMetrics.density
+        web.getLocationOnScreen(webLoc)
+        val offX = e.rawX - e.x - webLoc[0]
+        val offY = e.rawY - e.y - webLoc[1]
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                handler.removeCallbacks(longPressCheck)
+                twoValid = false
+                val x = e.x + offX
+                val y = e.y + offY
+                val inside = x >= 0 && y >= 0 && x <= web.width && y <= web.height
+                if (inside && !hideMode && customView == null) {
+                    lastX = x; lastY = y; downX = x; downY = y
+                    handler.postDelayed(longPressCheck, 600)
+                }
+            }
+            android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                handler.removeCallbacks(longPressCheck)
+                twoValid = e.pointerCount == 2 && !hideMode && customView == null
+                if (twoValid) {
+                    twoStart[0] = e.getX(0) + offX; twoStart[1] = e.getY(0) + offY
+                    twoStart[2] = e.getX(1) + offX; twoStart[3] = e.getY(1) + offY
+                }
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (e.pointerCount == 1) {
+                    if (Math.abs(e.x + offX - downX) > slop || Math.abs(e.y + offY - downY) > slop) {
+                        handler.removeCallbacks(longPressCheck)
+                    }
+                } else if (twoValid && e.pointerCount == 2) {
+                    // 손가락이 움직이면 확대/축소 동작이므로 취소
+                    for (i in 0..1) {
+                        if (Math.abs(e.getX(i) + offX - twoStart[i * 2]) > slop ||
+                            Math.abs(e.getY(i) + offY - twoStart[i * 2 + 1]) > slop
+                        ) twoValid = false
+                    }
+                }
+            }
+            android.view.MotionEvent.ACTION_POINTER_UP -> {
+                if (twoValid && e.pointerCount == 2) {
+                    twoValid = false
+                    checkVideoAt((twoStart[0] + twoStart[2]) / 2, (twoStart[1] + twoStart[3]) / 2, true)
+                }
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                handler.removeCallbacks(longPressCheck)
+                twoValid = false
+            }
         }
     }
 
