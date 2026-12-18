@@ -114,6 +114,10 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == ACTION_INSTALL_STATUS) {
+            onInstallStatus(intent)
+            return
+        }
         setIntent(intent)
         viewUrl(intent)?.let {
             setHideMode(false)
@@ -184,7 +188,7 @@ class MainActivity : Activity() {
         }
 
         btnFav.setOnClickListener { showFavorites() }
-        btnFav.setOnLongClickListener { toggleFavorite(); true }
+        btnFav.setOnLongClickListener { showFavorites(); true }
         btnHide.setOnClickListener { setHideMode(!hideMode) }
         findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
 
@@ -273,6 +277,7 @@ class MainActivity : Activity() {
         menu.menu.add(0, 4, 3, "이 사이트 숨김 초기화 (${count}개)").isEnabled = count > 0
         menu.menu.add(0, 5, 4, if (adBlock) "광고 서버 차단: 켜짐" else "광고 서버 차단: 꺼짐")
         menu.menu.add(0, 6, 5, "즐겨찾기 목록")
+        menu.menu.add(0, 7, 6, "앱 업데이트 (현재 v${currentVersionName()})")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> web.reload()
@@ -304,6 +309,7 @@ class MainActivity : Activity() {
                     web.reload()
                 }
                 6 -> showFavorites()
+                7 -> checkUpdate()
             }
             true
         }
@@ -333,22 +339,22 @@ class MainActivity : Activity() {
 
     private fun isFavorite(url: String?) = url != null && loadFavs().any { it.url == url }
 
-    private fun toggleFavorite() {
+    /** 현재 페이지를 즐겨찾기에 추가. 추가됐으면 true */
+    private fun addCurrentToFavs(list: MutableList<Fav>): Boolean {
         val url = web.url
         if (url.isNullOrEmpty() || url == "about:blank") {
             toast("추가할 페이지가 없어요")
-            return
+            return false
         }
-        val list = loadFavs()
         if (list.any { it.url == url }) {
-            list.removeAll { it.url == url }
-            toast("즐겨찾기에서 뺐어요")
-        } else {
-            list.add(Fav(web.title?.takeIf { it.isNotBlank() } ?: url, url))
-            toast("즐겨찾기에 추가했어요")
+            toast("이미 즐겨찾기에 있어요")
+            return false
         }
+        list.add(Fav(web.title?.takeIf { it.isNotBlank() } ?: url, url))
         saveFavs(list)
         updateStar()
+        toast("즐겨찾기에 추가했어요")
+        return true
     }
 
     private fun updateStar() {
@@ -391,21 +397,56 @@ class MainActivity : Activity() {
             }
         }
 
-        val builder = AlertDialog.Builder(this)
-            .setTitle("즐겨찾기")
-            .setPositiveButton(
-                if (isFavorite(web.url)) "현재 페이지 빼기" else "현재 페이지 추가"
-            ) { _, _ -> toggleFavorite() }
-            .setNegativeButton("닫기", null)
+        val d = resources.displayMetrics.density
+        fun px(v: Int) = (v * d).toInt()
 
-        if (list.isEmpty()) {
-            builder.setMessage("아직 즐겨찾기가 없어요").show()
-            return
+        // 제목 줄: "즐겨찾기" + 오른쪽 [+] (현재 페이지 추가)
+        val plus = TextView(this).apply {
+            text = "+"
+            textSize = 30f
+            setTextColor(Color.WHITE)
+            gravity = android.view.Gravity.CENTER
+            contentDescription = "현재 페이지 추가"
+            val tv = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)
+            setBackgroundResource(tv.resourceId)
+        }
+        val titleRow = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(px(24), px(14), px(10), px(4))
+            addView(TextView(this@MainActivity).apply {
+                text = "즐겨찾기"
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            }, android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(plus, android.widget.LinearLayout.LayoutParams(px(52), px(48)))
         }
 
         val lv = ListView(this)
         lv.adapter = adapter
-        val dlg = builder.setView(lv).create()
+        val empty = TextView(this).apply {
+            text = "아직 즐겨찾기가 없어요\n오른쪽 위 + 를 누르면 지금 페이지가 추가돼요"
+            setTextColor(Color.rgb(140, 140, 140))
+            textSize = 14f
+            gravity = android.view.Gravity.CENTER
+            setPadding(px(24), px(28), px(24), px(28))
+        }
+        val body = FrameLayout(this).apply {
+            addView(lv)
+            addView(empty)
+        }
+        lv.emptyView = empty
+
+        val dlg = AlertDialog.Builder(this)
+            .setCustomTitle(titleRow)
+            .setView(body)
+            .setNegativeButton("닫기", null)
+            .create()
+        plus.setOnClickListener {
+            if (addCurrentToFavs(list)) adapter.notifyDataSetChanged()
+        }
         lv.setOnItemClickListener { _, _, pos, _ ->
             dlg.dismiss()
             web.loadUrl(list[pos].url)
@@ -419,7 +460,6 @@ class MainActivity : Activity() {
                     saveFavs(list)
                     adapter.notifyDataSetChanged()
                     updateStar()
-                    if (list.isEmpty()) dlg.dismiss()
                 }
                 .setNegativeButton("취소", null)
                 .show()
@@ -651,6 +691,136 @@ class MainActivity : Activity() {
         }
     }
 
+    // ───────────────────────── 앱 업데이트 ─────────────────────────
+
+    private fun currentVersionCode(): Int = try {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).versionCode
+    } catch (_: Exception) { 0 }
+
+    private fun currentVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (_: Exception) { "?" }
+
+    private fun openHttp(url: String): java.net.HttpURLConnection {
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 30000
+        c.useCaches = false
+        c.setRequestProperty("Cache-Control", "no-cache")
+        return c
+    }
+
+    /** GitHub의 version.json을 읽어 새 버전이 있으면 받아서 설치 */
+    private fun checkUpdate() {
+        toast("업데이트를 확인하는 중이에요")
+        Thread {
+            try {
+                val c = openHttp("$UPDATE_BASE/version.json?t=${System.currentTimeMillis()}")
+                val text = c.inputStream.bufferedReader().use { it.readText() }
+                val o = JSONObject(text)
+                val code = o.getInt("versionCode")
+                val name = o.optString("versionName")
+                val notes = o.optString("notes")
+                runOnUiThread {
+                    if (isFinishing) return@runOnUiThread
+                    if (code <= currentVersionCode()) {
+                        toast("이미 최신 버전이에요 (v${currentVersionName()})")
+                    } else {
+                        AlertDialog.Builder(this)
+                            .setTitle("새 버전 v$name")
+                            .setMessage((if (notes.isNotEmpty()) "$notes\n\n" else "") + "지금 업데이트할까요?")
+                            .setPositiveButton("업데이트") { _, _ -> downloadAndInstall() }
+                            .setNegativeButton("나중에", null)
+                            .show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread { toast("업데이트 확인에 실패했어요. 인터넷 연결을 확인해 주세요") }
+            }
+        }.start()
+    }
+
+    private fun downloadAndInstall() {
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("업데이트")
+            .setMessage("내려받는 중… 0%")
+            .setCancelable(false)
+            .create()
+        dlg.show()
+        Thread {
+            try {
+                val c = openHttp("$UPDATE_BASE/app-debug.apk?t=${System.currentTimeMillis()}")
+                val total = c.contentLengthLong
+                val installer = packageManager.packageInstaller
+                val params = android.content.pm.PackageInstaller.SessionParams(
+                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+                )
+                val session = installer.openSession(installer.createSession(params))
+                c.inputStream.use { input ->
+                    session.openWrite("cleanview.apk", 0, if (total > 0) total else -1).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        var lastPct = -1
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            if (total > 0) {
+                                val pct = (done * 100 / total).toInt()
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    runOnUiThread { dlg.setMessage("내려받는 중… $pct%") }
+                                }
+                            }
+                        }
+                        session.fsync(out)
+                    }
+                }
+                val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0)
+                val pi = android.app.PendingIntent.getActivity(
+                    this, 0,
+                    Intent(this, MainActivity::class.java).setAction(ACTION_INSTALL_STATUS), flags
+                )
+                session.commit(pi.intentSender)
+                session.close()
+                runOnUiThread { if (!isFinishing) dlg.dismiss() }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!isFinishing) dlg.dismiss()
+                    toast("업데이트를 내려받지 못했어요")
+                }
+            }
+        }.start()
+    }
+
+    /** 설치 진행 상태: 시스템 설치 확인 화면을 띄우거나 실패를 알림 */
+    private fun onInstallStatus(i: Intent) {
+        val status = i.getIntExtra(
+            android.content.pm.PackageInstaller.EXTRA_STATUS,
+            android.content.pm.PackageInstaller.STATUS_FAILURE
+        )
+        when (status) {
+            android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                @Suppress("DEPRECATION")
+                val confirm = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if (confirm != null) try {
+                    startActivity(confirm)
+                } catch (_: Exception) {
+                    toast("설치 화면을 열지 못했어요")
+                }
+            }
+            android.content.pm.PackageInstaller.STATUS_SUCCESS -> toast("업데이트했어요")
+            android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED -> toast("업데이트를 취소했어요")
+            else -> toast(
+                "업데이트 설치에 실패했어요: " +
+                    (i.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE) ?: status)
+            )
+        }
+    }
+
     // ───────────────────────── 영상 다운로드 ─────────────────────────
 
     /** 영상을 길게 누르거나 두 손가락으로 누르면 다운로드 여부를 물어봄 */
@@ -796,6 +966,11 @@ class MainActivity : Activity() {
         private const val KEY_FAVS = "favorites"
         private const val KEY_ADBLOCK = "adblock"
         private const val REQ_FILE = 1
+        private const val ACTION_INSTALL_STATUS = "com.personal.cleanview.INSTALL_STATUS"
+
+        /** 앱 내 업데이트가 받아오는 위치 (저장소 main 브랜치) */
+        private const val UPDATE_BASE =
+            "https://raw.githubusercontent.com/ARKDIO/claude/main/CleanView"
 
         private val VIDEO_EXT = listOf(".mp4", ".webm", ".m4v", ".mov")
 
