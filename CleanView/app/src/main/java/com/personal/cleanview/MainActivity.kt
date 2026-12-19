@@ -54,6 +54,12 @@ class MainActivity : Activity() {
     private lateinit var btnHide: TextView
     private lateinit var loadingBar: View
     private lateinit var overlay: HideOverlayView
+    private lateinit var home: HomeView
+
+    /** 홈 화면(썸네일 그리드)이 보이는 중인지 */
+    private var homeVisible = true
+    /** 홈에서 페이지로 들어갈 때: 이전 기록을 지워 뒤로가기가 홈으로 돌아오게 함 */
+    private var clearHistoryPending = false
 
     private lateinit var prefs: SharedPreferences
     private lateinit var hidePrefs: SharedPreferences
@@ -107,11 +113,17 @@ class MainActivity : Activity() {
         setupWebView()
         setupBar()
 
+        home = findViewById(R.id.homeView)
+        home.userAgent = web.settings.userAgentString
+        home.onOpen = { openFromHome(it) }
+
+        // 앱을 켜면 홈 화면에서 시작 (다른 앱에서 링크로 열었을 때만 바로 그 페이지)
         val intentUrl = viewUrl(intent)
         when {
-            intentUrl != null -> web.loadUrl(intentUrl)
-            savedInstanceState != null && web.restoreState(savedInstanceState) != null -> Unit
-            else -> web.loadUrl(prefs.getString(KEY_LAST_URL, null) ?: HOME)
+            intentUrl != null -> openFromHome(intentUrl)
+            savedInstanceState != null && !savedInstanceState.getBoolean("home", true) &&
+                web.restoreState(savedInstanceState) != null -> showHome(false)
+            else -> showHome(true)
         }
     }
 
@@ -124,7 +136,7 @@ class MainActivity : Activity() {
         setIntent(intent)
         viewUrl(intent)?.let {
             setHideMode(false)
-            web.loadUrl(it)
+            navigate(it)
         }
     }
 
@@ -136,12 +148,13 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("home", homeVisible)
         web.saveState(outState)
     }
 
     override fun onResume() {
         super.onResume()
-        web.onResume()
+        if (!homeVisible) web.onResume()
     }
 
     override fun onPause() {
@@ -164,8 +177,9 @@ class MainActivity : Activity() {
             customView != null -> web.webChromeClient?.onHideCustomView()
             hideMode -> setHideMode(false)
             urlBar.hasFocus() -> leaveUrlBar()
+            homeVisible -> super.onBackPressed()
             web.canGoBack() -> web.goBack()
-            else -> super.onBackPressed()
+            else -> showHome(true)
         }
     }
 
@@ -173,7 +187,9 @@ class MainActivity : Activity() {
 
     private fun setupBar() {
         findViewById<View>(R.id.btnBack).setOnClickListener {
-            if (web.canGoBack()) web.goBack()
+            if (!homeVisible) {
+                if (web.canGoBack()) web.goBack() else showHome(true)
+            }
         }
 
         urlBar.setOnEditorActionListener { _, actionId, event ->
@@ -182,17 +198,17 @@ class MainActivity : Activity() {
             if (actionId == EditorInfo.IME_ACTION_GO || enter) {
                 val input = urlBar.text.toString().trim()
                 leaveUrlBar()
-                if (input.isNotEmpty()) web.loadUrl(toUrl(input))
+                if (input.isNotEmpty()) navigate(toUrl(input))
                 true
             } else false
         }
         urlBar.setOnFocusChangeListener { _, has ->
-            if (!has) urlBar.setText(web.url ?: "")
+            if (!has) urlBar.setText(if (homeVisible) "" else web.url ?: "")
         }
 
         btnFav.setOnClickListener { showFavorites() }
         btnFav.setOnLongClickListener { showFavorites(); true }
-        btnHide.setOnClickListener { setHideMode(!hideMode) }
+        btnHide.setOnClickListener { if (!homeVisible) setHideMode(!hideMode) }
         findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
 
         overlay.onSelect = { r ->
@@ -218,6 +234,37 @@ class MainActivity : Activity() {
         }
     }
 
+    // ───────────────────────── 홈 화면 ─────────────────────────
+
+    private fun showHome(on: Boolean) {
+        homeVisible = on
+        home.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) {
+            setHideMode(false)
+            web.stopLoading()
+            web.onPause() // 홈에 있는 동안 뒤에서 영상·소리가 계속 나오지 않게
+            loadingBar.visibility = View.INVISIBLE
+            if (!urlBar.hasFocus()) urlBar.setText("")
+        } else {
+            web.onResume()
+            if (!urlBar.hasFocus()) urlBar.setText(web.url ?: "")
+        }
+        updateStar()
+    }
+
+    /** 홈에서 페이지로 들어가기: 뒤로가기를 누르면 홈으로 돌아옴 */
+    private fun openFromHome(url: String) {
+        clearHistoryPending = true
+        showHome(false)
+        urlBar.setText(url)
+        web.loadUrl(url)
+    }
+
+    /** 홈이 보이는 중이면 홈에서 들어가는 것으로, 아니면 현재 화면에서 이동 */
+    private fun navigate(url: String) {
+        if (homeVisible) openFromHome(url) else web.loadUrl(url)
+    }
+
     private fun leaveUrlBar() {
         urlBar.clearFocus()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
@@ -236,6 +283,10 @@ class MainActivity : Activity() {
     }
 
     private fun showProgress(p: Int) {
+        if (homeVisible) {
+            loadingBar.visibility = View.INVISIBLE
+            return
+        }
         if (p >= 100) {
             loadingBar.visibility = View.INVISIBLE
         } else {
@@ -246,6 +297,7 @@ class MainActivity : Activity() {
     }
 
     private fun onUrlChanged(url: String?) {
+        if (homeVisible) return
         if (!urlBar.hasFocus()) urlBar.setText(url ?: "")
         updateStar()
         saveLastUrl(url)
@@ -272,15 +324,17 @@ class MainActivity : Activity() {
     // ───────────────────────── 메뉴 ─────────────────────────
 
     private fun showMenu(anchor: View) {
-        val host = hostKey(web.url)
+        val host = if (homeVisible) null else hostKey(web.url)
         val count = if (host != null) loadRules(host).size else 0
         val menu = PopupMenu(this, anchor)
-        menu.menu.add(0, 1, 0, "새로고침")
-        menu.menu.add(0, 2, 1, "앞으로").isEnabled = web.canGoForward()
+        menu.menu.add(0, 8, 0, "홈").isEnabled = !homeVisible
+        menu.menu.add(0, 1, 0, "새로고침").isEnabled = !homeVisible
+        menu.menu.add(0, 2, 1, "앞으로").isEnabled = !homeVisible && web.canGoForward()
         menu.menu.add(0, 3, 2, "마지막 숨김 되돌리기").isEnabled = count > 0
         menu.menu.add(0, 4, 3, "이 사이트 숨김 초기화 (${count}개)").isEnabled = count > 0
         menu.menu.add(0, 5, 4, if (adBlock) "광고 서버 차단: 켜짐" else "광고 서버 차단: 꺼짐")
         menu.menu.add(0, 6, 5, "즐겨찾기 목록")
+        menu.menu.add(0, 9, 5, "홈 화면 칸 수")
         menu.menu.add(0, 7, 6, "앱 업데이트 (현재 v${currentVersionName()})")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -314,6 +368,8 @@ class MainActivity : Activity() {
                 }
                 6 -> showFavorites()
                 7 -> checkUpdate()
+                8 -> showHome(true)
+                9 -> home.askColumns()
             }
             true
         }
@@ -374,7 +430,7 @@ class MainActivity : Activity() {
 
     /** 현재 페이지를 이름을 입력받아 즐겨찾기에 추가 */
     private fun addCurrentToFavs(list: MutableList<Fav>, onAdded: () -> Unit) {
-        val url = web.url
+        val url = if (homeVisible) null else web.url
         if (url.isNullOrEmpty() || url == "about:blank") {
             toast("추가할 페이지가 없어요")
             return
@@ -392,7 +448,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateStar() {
-        if (isFavorite(web.url)) {
+        if (!homeVisible && isFavorite(web.url)) {
             btnFav.text = "★"
             btnFav.setTextColor(Color.rgb(255, 214, 0))
         } else {
@@ -484,7 +540,7 @@ class MainActivity : Activity() {
         }
         lv.setOnItemClickListener { _, _, pos, _ ->
             dlg.dismiss()
-            web.loadUrl(list[pos].url)
+            navigate(list[pos].url)
         }
         lv.setOnItemLongClickListener { _, _, pos, _ ->
             val f = list[pos]
@@ -594,6 +650,10 @@ class MainActivity : Activity() {
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                if (clearHistoryPending && url != "about:blank") {
+                    clearHistoryPending = false
+                    view.clearHistory()
+                }
                 onUrlChanged(url)
             }
 
@@ -956,14 +1016,14 @@ class MainActivity : Activity() {
                 val x = e.x + offX
                 val y = e.y + offY
                 val inside = x >= 0 && y >= 0 && x <= web.width && y <= web.height
-                if (inside && !hideMode && customView == null) {
+                if (inside && !hideMode && !homeVisible && customView == null) {
                     lastX = x; lastY = y; downX = x; downY = y
                     handler.postDelayed(longPressCheck, 600)
                 }
             }
             android.view.MotionEvent.ACTION_POINTER_DOWN -> {
                 handler.removeCallbacks(longPressCheck)
-                twoValid = e.pointerCount == 2 && !hideMode && customView == null
+                twoValid = e.pointerCount == 2 && !hideMode && !homeVisible && customView == null
                 if (twoValid) {
                     twoStart[0] = e.getX(0) + offX; twoStart[1] = e.getY(0) + offY
                     twoStart[2] = e.getX(1) + offX; twoStart[3] = e.getY(1) + offY
@@ -997,7 +1057,7 @@ class MainActivity : Activity() {
     }
 
     private fun checkVideoAt(x: Float, y: Float, twoFinger: Boolean) {
-        if (hideMode) return
+        if (hideMode || homeVisible) return
         web.evaluateJavascript("$jsVideo($x,$y,${web.width},$twoFinger)") { res ->
             val o = try { JSONObject(res) } catch (_: Exception) { null }
             val detected = synchronized(mediaUrls) { mediaUrls.lastOrNull() }

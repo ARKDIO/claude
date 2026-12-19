@@ -1,5 +1,5 @@
 {
-  "versionCode": 7,
-  "versionName": "1.6",
-  "notes": "크롬과 같은 방식으로 사이트 열기 (User-Agent, 인증서 경고, 앱 링크 대체 주소)"
+  "versionCode": 8,
+  "versionName": "1.7",
+  "notes": "홈 화면: 썸네일 그리드로 자주 가는 사이트 열기"
 }
