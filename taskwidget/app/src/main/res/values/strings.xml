@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">오늘</string>
+    <string name="widget_name">오늘 업무</string>
+    <string name="widget_desc">대기 · 진행 · 완료 체크리스트</string>
+</resources>
