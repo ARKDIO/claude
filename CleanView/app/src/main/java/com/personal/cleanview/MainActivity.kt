@@ -54,6 +54,12 @@ class MainActivity : Activity() {
     private lateinit var btnHide: TextView
     private lateinit var loadingBar: View
     private lateinit var overlay: HideOverlayView
+    private lateinit var home: HomeView
+
+    /** 홈 화면(썸네일 그리드)이 보이는 중인지 */
+    private var homeVisible = true
+    /** 홈에서 페이지로 들어갈 때: 이전 기록을 지워 뒤로가기가 홈으로 돌아오게 함 */
+    private var clearHistoryPending = false
 
     private lateinit var prefs: SharedPreferences
     private lateinit var hidePrefs: SharedPreferences
@@ -67,6 +73,9 @@ class MainActivity : Activity() {
     private var twoValid = false
     private val twoStart = FloatArray(4)
     private val mediaUrls = ArrayList<String>()
+
+    /** 인증서 문제를 알고도 "계속 열기"를 고른 사이트 (앱을 켜 둔 동안만 기억) */
+    private val sslAllowed = HashSet<String>()
 
     @Volatile
     private var adBlock = true
@@ -104,11 +113,17 @@ class MainActivity : Activity() {
         setupWebView()
         setupBar()
 
+        home = findViewById(R.id.homeView)
+        home.userAgent = web.settings.userAgentString
+        home.onOpen = { openFromHome(it) }
+
+        // 앱을 켜면 홈 화면에서 시작 (다른 앱에서 링크로 열었을 때만 바로 그 페이지)
         val intentUrl = viewUrl(intent)
         when {
-            intentUrl != null -> web.loadUrl(intentUrl)
-            savedInstanceState != null && web.restoreState(savedInstanceState) != null -> Unit
-            else -> web.loadUrl(prefs.getString(KEY_LAST_URL, null) ?: HOME)
+            intentUrl != null -> openFromHome(intentUrl)
+            savedInstanceState != null && !savedInstanceState.getBoolean("home", true) &&
+                web.restoreState(savedInstanceState) != null -> showHome(false)
+            else -> showHome(true)
         }
     }
 
@@ -121,7 +136,7 @@ class MainActivity : Activity() {
         setIntent(intent)
         viewUrl(intent)?.let {
             setHideMode(false)
-            web.loadUrl(it)
+            navigate(it)
         }
     }
 
@@ -133,12 +148,13 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("home", homeVisible)
         web.saveState(outState)
     }
 
     override fun onResume() {
         super.onResume()
-        web.onResume()
+        if (!homeVisible) web.onResume()
     }
 
     override fun onPause() {
@@ -161,8 +177,9 @@ class MainActivity : Activity() {
             customView != null -> web.webChromeClient?.onHideCustomView()
             hideMode -> setHideMode(false)
             urlBar.hasFocus() -> leaveUrlBar()
+            homeVisible -> super.onBackPressed()
             web.canGoBack() -> web.goBack()
-            else -> super.onBackPressed()
+            else -> showHome(true)
         }
     }
 
@@ -170,7 +187,9 @@ class MainActivity : Activity() {
 
     private fun setupBar() {
         findViewById<View>(R.id.btnBack).setOnClickListener {
-            if (web.canGoBack()) web.goBack()
+            if (!homeVisible) {
+                if (web.canGoBack()) web.goBack() else showHome(true)
+            }
         }
 
         urlBar.setOnEditorActionListener { _, actionId, event ->
@@ -179,17 +198,17 @@ class MainActivity : Activity() {
             if (actionId == EditorInfo.IME_ACTION_GO || enter) {
                 val input = urlBar.text.toString().trim()
                 leaveUrlBar()
-                if (input.isNotEmpty()) web.loadUrl(toUrl(input))
+                if (input.isNotEmpty()) navigate(toUrl(input))
                 true
             } else false
         }
         urlBar.setOnFocusChangeListener { _, has ->
-            if (!has) urlBar.setText(web.url ?: "")
+            if (!has) urlBar.setText(if (homeVisible) "" else web.url ?: "")
         }
 
         btnFav.setOnClickListener { showFavorites() }
         btnFav.setOnLongClickListener { showFavorites(); true }
-        btnHide.setOnClickListener { setHideMode(!hideMode) }
+        btnHide.setOnClickListener { if (!homeVisible) setHideMode(!hideMode) }
         findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
 
         overlay.onSelect = { r ->
@@ -215,6 +234,37 @@ class MainActivity : Activity() {
         }
     }
 
+    // ───────────────────────── 홈 화면 ─────────────────────────
+
+    private fun showHome(on: Boolean) {
+        homeVisible = on
+        home.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) {
+            setHideMode(false)
+            web.stopLoading()
+            web.onPause() // 홈에 있는 동안 뒤에서 영상·소리가 계속 나오지 않게
+            loadingBar.visibility = View.INVISIBLE
+            if (!urlBar.hasFocus()) urlBar.setText("")
+        } else {
+            web.onResume()
+            if (!urlBar.hasFocus()) urlBar.setText(web.url ?: "")
+        }
+        updateStar()
+    }
+
+    /** 홈에서 페이지로 들어가기: 뒤로가기를 누르면 홈으로 돌아옴 */
+    private fun openFromHome(url: String) {
+        clearHistoryPending = true
+        showHome(false)
+        urlBar.setText(url)
+        web.loadUrl(url)
+    }
+
+    /** 홈이 보이는 중이면 홈에서 들어가는 것으로, 아니면 현재 화면에서 이동 */
+    private fun navigate(url: String) {
+        if (homeVisible) openFromHome(url) else web.loadUrl(url)
+    }
+
     private fun leaveUrlBar() {
         urlBar.clearFocus()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
@@ -233,6 +283,10 @@ class MainActivity : Activity() {
     }
 
     private fun showProgress(p: Int) {
+        if (homeVisible) {
+            loadingBar.visibility = View.INVISIBLE
+            return
+        }
         if (p >= 100) {
             loadingBar.visibility = View.INVISIBLE
         } else {
@@ -243,6 +297,7 @@ class MainActivity : Activity() {
     }
 
     private fun onUrlChanged(url: String?) {
+        if (homeVisible) return
         if (!urlBar.hasFocus()) urlBar.setText(url ?: "")
         updateStar()
         saveLastUrl(url)
@@ -269,15 +324,17 @@ class MainActivity : Activity() {
     // ───────────────────────── 메뉴 ─────────────────────────
 
     private fun showMenu(anchor: View) {
-        val host = hostKey(web.url)
+        val host = if (homeVisible) null else hostKey(web.url)
         val count = if (host != null) loadRules(host).size else 0
         val menu = PopupMenu(this, anchor)
-        menu.menu.add(0, 1, 0, "새로고침")
-        menu.menu.add(0, 2, 1, "앞으로").isEnabled = web.canGoForward()
+        menu.menu.add(0, 8, 0, "홈").isEnabled = !homeVisible
+        menu.menu.add(0, 1, 0, "새로고침").isEnabled = !homeVisible
+        menu.menu.add(0, 2, 1, "앞으로").isEnabled = !homeVisible && web.canGoForward()
         menu.menu.add(0, 3, 2, "마지막 숨김 되돌리기").isEnabled = count > 0
         menu.menu.add(0, 4, 3, "이 사이트 숨김 초기화 (${count}개)").isEnabled = count > 0
         menu.menu.add(0, 5, 4, if (adBlock) "광고 서버 차단: 켜짐" else "광고 서버 차단: 꺼짐")
         menu.menu.add(0, 6, 5, "즐겨찾기 목록")
+        menu.menu.add(0, 9, 5, "홈 화면 칸 수")
         menu.menu.add(0, 7, 6, "앱 업데이트 (현재 v${currentVersionName()})")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -311,6 +368,8 @@ class MainActivity : Activity() {
                 }
                 6 -> showFavorites()
                 7 -> checkUpdate()
+                8 -> showHome(true)
+                9 -> home.askColumns()
             }
             true
         }
@@ -340,26 +399,56 @@ class MainActivity : Activity() {
 
     private fun isFavorite(url: String?) = url != null && loadFavs().any { it.url == url }
 
-    /** 현재 페이지를 즐겨찾기에 추가. 추가됐으면 true */
-    private fun addCurrentToFavs(list: MutableList<Fav>): Boolean {
-        val url = web.url
+    /** 이름 입력창. 확인하면 입력한 이름을 넘겨줌 */
+    private fun askFavName(title: String, initial: String, onDone: (String) -> Unit) {
+        val d = resources.displayMetrics.density
+        val input = EditText(this).apply {
+            setText(initial)
+            setSingleLine()
+            hint = "이름"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(120, 120, 120))
+            selectAll()
+        }
+        val box = FrameLayout(this).apply {
+            setPadding((22 * d).toInt(), (8 * d).toInt(), (22 * d).toInt(), 0)
+            addView(input)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("저장") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) toast("이름을 입력해 주세요") else onDone(name)
+            }
+            .setNegativeButton("취소", null)
+            .create()
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.show()
+        input.requestFocus()
+    }
+
+    /** 현재 페이지를 이름을 입력받아 즐겨찾기에 추가 */
+    private fun addCurrentToFavs(list: MutableList<Fav>, onAdded: () -> Unit) {
+        val url = if (homeVisible) null else web.url
         if (url.isNullOrEmpty() || url == "about:blank") {
             toast("추가할 페이지가 없어요")
-            return false
+            return
         }
         if (list.any { it.url == url }) {
             toast("이미 즐겨찾기에 있어요")
-            return false
+            return
         }
-        list.add(Fav(web.title?.takeIf { it.isNotBlank() } ?: url, url))
-        saveFavs(list)
-        updateStar()
-        toast("즐겨찾기에 추가했어요")
-        return true
+        askFavName("즐겨찾기 이름", web.title?.takeIf { it.isNotBlank() } ?: "") { name ->
+            list.add(Fav(name, url))
+            saveFavs(list)
+            updateStar()
+            onAdded()
+        }
     }
 
     private fun updateStar() {
-        if (isFavorite(web.url)) {
+        if (!homeVisible && isFavorite(web.url)) {
             btnFav.text = "★"
             btnFav.setTextColor(Color.rgb(255, 214, 0))
         } else {
@@ -375,26 +464,24 @@ class MainActivity : Activity() {
             override fun getItem(position: Int) = list[position]
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val v = convertView ?: layoutInflater.inflate(
-                    android.R.layout.simple_list_item_2, parent, false
-                )
-                val f = list[position]
-                v.findViewById<TextView>(android.R.id.text1).apply {
-                    text = f.title
-                    typeface = Typeface.DEFAULT_BOLD
-                    textSize = 15f
-                    setTextColor(Color.WHITE)
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
+                val dd = resources.displayMetrics.density
+                val row = (convertView as? FrameLayout) ?: FrameLayout(this@MainActivity).apply {
+                    setPadding((16 * dd).toInt(), (4 * dd).toInt(), (16 * dd).toInt(), (4 * dd).toInt())
+                    addView(TextView(this@MainActivity).apply {
+                        textSize = 15f
+                        setTextColor(Color.WHITE)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        setPadding((16 * dd).toInt(), 0, (16 * dd).toInt(), 0)
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            setColor(Color.rgb(38, 38, 40))
+                            cornerRadius = 12 * dd
+                        }
+                    }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (44 * dd).toInt()))
                 }
-                v.findViewById<TextView>(android.R.id.text2).apply {
-                    text = f.url
-                    textSize = 11f
-                    setTextColor(Color.rgb(140, 140, 140))
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                }
-                return v
+                (row.getChildAt(0) as TextView).text = list[position].title
+                return row
             }
         }
 
@@ -427,6 +514,9 @@ class MainActivity : Activity() {
 
         val lv = ListView(this)
         lv.adapter = adapter
+        lv.divider = null
+        lv.setPadding(0, px(6), 0, px(6))
+        lv.clipToPadding = false
         val empty = TextView(this).apply {
             text = "아직 즐겨찾기가 없어요\n오른쪽 위 + 를 누르면 지금 페이지가 추가돼요"
             setTextColor(Color.rgb(140, 140, 140))
@@ -446,23 +536,30 @@ class MainActivity : Activity() {
             .setNegativeButton("닫기", null)
             .create()
         plus.setOnClickListener {
-            if (addCurrentToFavs(list)) adapter.notifyDataSetChanged()
+            addCurrentToFavs(list) { adapter.notifyDataSetChanged() }
         }
         lv.setOnItemClickListener { _, _, pos, _ ->
             dlg.dismiss()
-            web.loadUrl(list[pos].url)
+            navigate(list[pos].url)
         }
         lv.setOnItemLongClickListener { _, _, pos, _ ->
             val f = list[pos]
             AlertDialog.Builder(this)
-                .setMessage("\"${f.title}\"\n즐겨찾기에서 삭제할까요?")
-                .setPositiveButton("삭제") { _, _ ->
-                    list.removeAll { it.url == f.url }
-                    saveFavs(list)
-                    adapter.notifyDataSetChanged()
-                    updateStar()
+                .setTitle(f.title)
+                .setItems(arrayOf("이름 바꾸기", "삭제")) { _, which ->
+                    if (which == 0) {
+                        askFavName("이름 바꾸기", f.title) { name ->
+                            list[list.indexOf(f)] = Fav(name, f.url)
+                            saveFavs(list)
+                            adapter.notifyDataSetChanged()
+                        }
+                    } else {
+                        list.remove(f)
+                        saveFavs(list)
+                        adapter.notifyDataSetChanged()
+                        updateStar()
+                    }
                 }
-                .setNegativeButton("취소", null)
                 .show()
             true
         }
@@ -529,7 +626,7 @@ class MainActivity : Activity() {
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = true
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = userAgentString.replace("; wv", "")
+            userAgentString = userAgentString.replace("; wv", "").replace(" Version/4.0", "")
         }
         web.setBackgroundColor(Color.BLACK)
 
@@ -553,6 +650,10 @@ class MainActivity : Activity() {
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                if (clearHistoryPending && url != "about:blank") {
+                    clearHistoryPending = false
+                    view.clearHistory()
+                }
                 onUrlChanged(url)
             }
 
@@ -570,11 +671,72 @@ class MainActivity : Activity() {
                         }
                         return true
                     }
+                    "intent" -> {
+                        val fallback = intentFallback(uri.toString())
+                        if (fallback != null && request.isForMainFrame) view.loadUrl(fallback)
+                        else blockedToast("외부 앱 실행을 차단했어요")
+                        return true
+                    }
                     else -> {
                         blockedToast("외부 앱 실행을 차단했어요")
                         return true
                     }
                 }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError
+            ) {
+                val host = try { Uri.parse(error.url).host } catch (_: Exception) { null }
+                val pageHost = try { Uri.parse(view.url).host } catch (_: Exception) { null }
+                when {
+                    host != null && host in sslAllowed -> handler.proceed()
+                    // 페이지 자체가 아닌 하위 리소스의 인증서 오류는 조용히 막음
+                    host == null || isFinishing || (pageHost != null && host != pageHost) -> handler.cancel()
+                    else -> AlertDialog.Builder(this@MainActivity)
+                        .setTitle("보안 인증서 문제")
+                        .setMessage("$host 의 보안 인증서를 확인할 수 없어요.\n그래도 열까요?")
+                        .setPositiveButton("계속 열기") { _, _ ->
+                            sslAllowed.add(host)
+                            handler.proceed()
+                        }
+                        .setNegativeButton("취소") { _, _ -> handler.cancel() }
+                        .setOnCancelListener { handler.cancel() }
+                        .show()
+                }
+            }
+
+            override fun onReceivedHttpAuthRequest(
+                view: WebView, handler: android.webkit.HttpAuthHandler, host: String?, realm: String?
+            ) {
+                if (isFinishing) {
+                    handler.cancel()
+                    return
+                }
+                val d = resources.displayMetrics.density
+                val user = EditText(this@MainActivity).apply { hint = "아이디"; setSingleLine() }
+                val pass = EditText(this@MainActivity).apply {
+                    hint = "비밀번호"
+                    setSingleLine()
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                        android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                val box = android.widget.LinearLayout(this@MainActivity).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    setPadding((22 * d).toInt(), (8 * d).toInt(), (22 * d).toInt(), 0)
+                    addView(user)
+                    addView(pass)
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("로그인 필요")
+                    .setMessage(host ?: "")
+                    .setView(box)
+                    .setPositiveButton("확인") { _, _ ->
+                        handler.proceed(user.text.toString(), pass.text.toString())
+                    }
+                    .setNegativeButton("취소") { _, _ -> handler.cancel() }
+                    .setOnCancelListener { handler.cancel() }
+                    .show()
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -737,6 +899,8 @@ class MainActivity : Activity() {
                             .show()
                     }
                 }
+            } catch (e: java.io.FileNotFoundException) {
+                runOnUiThread { toast("새 버전 파일을 찾지 못했어요") }
             } catch (e: Exception) {
                 runOnUiThread { toast("업데이트 확인에 실패했어요. 인터넷 연결을 확인해 주세요") }
             }
@@ -852,14 +1016,14 @@ class MainActivity : Activity() {
                 val x = e.x + offX
                 val y = e.y + offY
                 val inside = x >= 0 && y >= 0 && x <= web.width && y <= web.height
-                if (inside && !hideMode && customView == null) {
+                if (inside && !hideMode && !homeVisible && customView == null) {
                     lastX = x; lastY = y; downX = x; downY = y
                     handler.postDelayed(longPressCheck, 600)
                 }
             }
             android.view.MotionEvent.ACTION_POINTER_DOWN -> {
                 handler.removeCallbacks(longPressCheck)
-                twoValid = e.pointerCount == 2 && !hideMode && customView == null
+                twoValid = e.pointerCount == 2 && !hideMode && !homeVisible && customView == null
                 if (twoValid) {
                     twoStart[0] = e.getX(0) + offX; twoStart[1] = e.getY(0) + offY
                     twoStart[2] = e.getX(1) + offX; twoStart[3] = e.getY(1) + offY
@@ -893,7 +1057,7 @@ class MainActivity : Activity() {
     }
 
     private fun checkVideoAt(x: Float, y: Float, twoFinger: Boolean) {
-        if (hideMode) return
+        if (hideMode || homeVisible) return
         web.evaluateJavascript("$jsVideo($x,$y,${web.width},$twoFinger)") { res ->
             val o = try { JSONObject(res) } catch (_: Exception) { null }
             val detected = synchronized(mediaUrls) { mediaUrls.lastOrNull() }
@@ -976,6 +1140,20 @@ class MainActivity : Activity() {
     }
 
     // ───────────────────────── 도메인 판별 ─────────────────────────
+
+    /** intent:// 주소에서 크롬이 대신 여는 웹 주소(browser_fallback_url 또는 http 주소)를 꺼냄 */
+    private fun intentFallback(url: String): String? = try {
+        val i = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+        val fb = i.getStringExtra("browser_fallback_url")
+        val data = i.data?.toString()
+        when {
+            fb != null && isHttp(fb) -> fb
+            data != null && isHttp(data) -> data
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
 
     private fun isHttp(url: String) = url.startsWith("http://") || url.startsWith("https://")
 

@@ -1,5 +1,5 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4",
-  "notes": "화면 터치가 안 되던 문제 수정, 직접 누른 새 창 링크 열기"
+  "versionCode": 9,
+  "versionName": "1.8",
+  "notes": "홈 썸네일: 해당 페이지의 대표 이미지를 정확히 가져오기"
 }

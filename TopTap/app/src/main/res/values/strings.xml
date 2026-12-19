@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">맨위로</string>
+    <string name="service_description">화면 맨 위(상태바)를 누르면 지금 보고 있는 화면을 맨 위로 올려요. 이를 위해 화면 맨 위에 보이지 않는 터치 영역을 띄우고, 현재 화면의 스크롤을 움직여요. 화면 내용을 저장하거나 밖으로 보내지 않아요.</string>
+</resources>
