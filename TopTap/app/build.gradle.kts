@@ -11,8 +11,8 @@ android {
         applicationId = "com.personal.toptap"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
     }
 
     // keystore/debug.keystore 가 있으면 그 키로 서명 (저장소에는 올리지 않음). 같은 키여야 덮어 설치가 됨

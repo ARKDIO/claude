@@ -31,6 +31,7 @@ object Prefs {
     const val HAPTIC = "haptic"
     const val SHOW_AREA = "show_area"
     const val OFF_IN_LANDSCAPE = "off_in_landscape"
+    const val RIGHT_OPENS_QUICK = "right_opens_quick"
     const val OFF_IN_FULLSCREEN = "off_in_fullscreen_v2"
 }
 
@@ -106,6 +107,7 @@ class MainActivity : Activity() {
             })
             addView(switch("두 번 눌러야 동작 (실수 방지)", Prefs.DOUBLE_TAP, false).margin(top = 8))
             addView(switch("누를 때 진동", Prefs.HAPTIC, true))
+            addView(switch("오른쪽에서 내리면 빠른 설정 창 열기", Prefs.RIGHT_OPENS_QUICK, true))
             addView(switch("가로 화면에서는 끄기", Prefs.OFF_IN_LANDSCAPE, true))
             addView(switch("전체화면(영상·게임)에서는 끄기 (시험 기능)", Prefs.OFF_IN_FULLSCREEN, false))
             addView(switch("누르는 영역을 빨갛게 보이기 (위치 확인용)", Prefs.SHOW_AREA, false))
@@ -120,7 +122,7 @@ class MainActivity : Activity() {
 
         col.addView(
             text(
-                "· 상태바를 아래로 쓸어내리면 평소처럼 알림창이 열려요.\n" +
+                "· 상태바를 아래로 쓸어내리면 평소처럼 열려요. 오른쪽은 빠른 설정 창(와이파이·블루투스), 왼쪽은 알림창이에요.\n" +
                     "· 화면 내용을 저장하거나 밖으로 보내지 않아요.",
                 13f, GRAY
             ).pad(top = 16)
@@ -143,7 +145,7 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        diag.text = "버전 1.5\n" +
+        diag.text = "버전 1.6\n" +
             "접근성 스위치: " + (if (isServiceOn()) "켜짐" else "꺼짐") + "\n" +
             "서비스 실행: " + (if (TopTapService.running) "실행 중" else "실행 안 됨") + "\n" +
             TopTapService.stripInfo + "\n" +

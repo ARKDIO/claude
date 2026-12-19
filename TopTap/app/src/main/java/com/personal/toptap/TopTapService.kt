@@ -192,10 +192,15 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
                     downX = e.rawX; downY = e.rawY; downAt = e.eventTime; swiped = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    // 아래로 쓸어내리면 원래대로 알림창을 열어 줌
+                    // 아래로 쓸어내리면 원래대로 창을 열어 줌:
+                    // 화면 오른쪽 절반에서 내리면 빠른 설정 창(와이파이·블루투스), 왼쪽 절반이면 알림창
                     if (!swiped && e.rawY - downY > slop) {
                         swiped = true
-                        performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                        val rightSide = downX >= resources.displayMetrics.widthPixels / 2f
+                        val quick = rightSide && prefs.getBoolean(Prefs.RIGHT_OPENS_QUICK, true)
+                        performGlobalAction(
+                            if (quick) GLOBAL_ACTION_QUICK_SETTINGS else GLOBAL_ACTION_NOTIFICATIONS
+                        )
                     }
                 }
                 MotionEvent.ACTION_UP -> {
