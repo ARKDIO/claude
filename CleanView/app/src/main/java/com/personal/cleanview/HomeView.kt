@@ -13,7 +13,6 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.text.Html
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
@@ -39,7 +38,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.nio.charset.Charset
 
 /** 홈 화면: 내가 지정한 주소들을 썸네일 그리드로 보여주는 갤러리 */
 class HomeView @JvmOverloads constructor(
@@ -192,6 +190,8 @@ class HomeView @JvmOverloads constructor(
         }
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            isClickable = true // 뒤에 숨겨 둔 썸네일용 화면으로 터치가 새지 않게
             addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(48)))
             addView(body, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -367,42 +367,122 @@ class HomeView @JvmOverloads constructor(
 
     // ───────────────────────── 썸네일 받아오기 ─────────────────────────
 
-    /** 페이지에서 대표 이미지(og:image)와 제목을 읽어 썸네일로 저장 */
+    /** 숨은 브라우저 화면이 페이지에서 읽어 보내는 결과를 받는 통로 */
+    private class ThumbBridge(val onDone: (String) -> Unit) {
+        @android.webkit.JavascriptInterface
+        fun done(json: String) = onDone(json)
+    }
+
+    /**
+     * 그 페이지를 숨은 브라우저 화면으로 실제로 열어서, 그 페이지의 대표 이미지(og:image)와 제목을 읽어 썸네일로 저장.
+     * 순서: 페이지 안에서 직접 받은 og:image → 앱이 내려받은 og:image → 페이지 화면 캡처 → 사이트 아이콘
+     */
+    @android.annotation.SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     private fun fetch(item: Item) {
         val pageUrl = item.url
-        Thread {
-            var title: String? = null
-            var bmp: Bitmap? = null
-            try {
-                val conn = open(pageUrl, "text/html,application/xhtml+xml,*/*;q=0.8")
-                val base = conn.url.toString()
-                val bytes = conn.inputStream.use { readLimited(it, 600 * 1024) }
-                val html = String(bytes, charsetOf(conn.contentType, bytes))
-                val meta = parseMeta(html)
-                title = meta.first
-                val candidates = meta.second.mapNotNull { resolve(base, it) } +
-                    listOfNotNull(resolve(base, "/favicon.ico"))
-                for (u in candidates.distinct()) {
-                    bmp = try { download(u, base) } catch (_: Throwable) { null }
-                    if (bmp != null) break
-                }
-            } catch (_: Throwable) {
-            }
-            if (bmp != null) {
+        val probe = android.webkit.WebView(context)
+        var finished = false
+        var asked = false
+
+        fun finish(json: String) {
+            if (finished) return
+            finished = true
+            val shot = capture(probe)
+            removeView(probe)
+            probe.stopLoading()
+            probe.destroy()
+            val o = try { JSONObject(json) } catch (_: Exception) { JSONObject() }
+            val img = o.optString("img")
+            val icon = o.optString("icon")
+            val data = o.optString("data")
+            val title = o.optString("title")
+            Thread {
+                var bmp: Bitmap? = null
                 try {
-                    thumbDir.mkdirs()
-                    FileOutputStream(thumbFile(item.id)).use { bmp.compress(Bitmap.CompressFormat.JPEG, 86, it) }
+                    if (data.isNotEmpty()) bmp = decode(android.util.Base64.decode(data, android.util.Base64.DEFAULT))
                 } catch (_: Throwable) {
                 }
+                if (bmp == null && img.isNotEmpty()) bmp = try { download(img, pageUrl) } catch (_: Throwable) { null }
+                if (bmp == null && shot != null) bmp = shot
+                if (bmp == null) {
+                    for (u in listOfNotNull(icon.ifEmpty { null }, resolve(pageUrl, "/favicon.ico"))) {
+                        bmp = try { download(u, pageUrl) } catch (_: Throwable) { null }
+                        if (bmp != null) break
+                    }
+                }
+                val result = bmp
+                if (result != null) {
+                    try {
+                        thumbDir.mkdirs()
+                        FileOutputStream(thumbFile(item.id)).use { result.compress(Bitmap.CompressFormat.JPEG, 86, it) }
+                    } catch (_: Throwable) {
+                    }
+                }
+                main.post {
+                    if (item !in items || item.url != pageUrl) return@post
+                    if (result != null) thumbs[item.id] = result
+                    if (item.autoTitle && title.isNotBlank()) item.title = title.trim()
+                    save()
+                    adapter.notifyDataSetChanged()
+                }
+            }.start()
+        }
+
+        fun ask() {
+            if (asked || finished) return
+            asked = true
+            probe.evaluateJavascript(THUMB_JS, null)
+            main.postDelayed({ finish("{}") }, 9000) // 페이지가 답을 못 보내는 경우
+        }
+
+        probe.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = true
+            javaScriptCanOpenWindowsAutomatically = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            if (userAgent.isNotEmpty()) userAgentString = userAgent
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(probe, true)
+        probe.addJavascriptInterface(ThumbBridge { json -> main.post { finish(json) } }, "__cvThumb")
+        probe.webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: android.webkit.WebView, request: android.webkit.WebResourceRequest
+            ): Boolean {
+                val scheme = request.url.scheme?.lowercase()
+                return scheme != "http" && scheme != "https" // 앱 실행 링크 등은 무시
             }
-            main.post {
-                if (item !in items || item.url != pageUrl) return@post
-                if (bmp != null) thumbs[item.id] = bmp
-                if (item.autoTitle && !title.isNullOrBlank()) item.title = title.trim()
-                save()
-                adapter.notifyDataSetChanged()
+
+            override fun onPageFinished(view: android.webkit.WebView, url: String?) {
+                // 대표 이미지 정보를 나중에 채워 넣는 사이트가 있어 잠깐 기다렸다 읽음
+                main.postDelayed({ ask() }, 1500)
             }
-        }.start()
+        }
+        // 화면에는 안 보이게 홈 화면 맨 뒤(검은 바탕 아래)에 붙여 둠
+        addView(probe, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        main.postDelayed({ ask() }, 20000) // 로딩이 끝나지 않는 페이지
+        probe.loadUrl(pageUrl)
+    }
+
+    /** 숨은 화면에 그려진 페이지 윗부분을 캡처 (빈 화면이면 null) */
+    private fun capture(view: View): Bitmap? = try {
+        val w = view.width
+        if (w <= 0 || view.height <= 0) null else {
+            val bmp = Bitmap.createBitmap(640, 400, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(Color.WHITE)
+            val scale = 640f / w
+            canvas.scale(scale, scale)
+            view.draw(canvas)
+            // 한 가지 색뿐이면 아직 아무것도 안 그려진 것
+            val first = bmp.getPixel(20, 20)
+            var same = true
+            for (x in 1..7) for (y in 1..5) if (bmp.getPixel(x * 80, y * 66) != first) same = false
+            if (same) null else bmp
+        }
+    } catch (_: Throwable) {
+        null
     }
 
     private fun open(start: String, accept: String, referer: String? = null): HttpURLConnection {
@@ -444,48 +524,6 @@ class HomeView @JvmOverloads constructor(
         return out.toByteArray()
     }
 
-    private fun charsetOf(contentType: String?, bytes: ByteArray): Charset {
-        val re = Regex("charset\\s*=\\s*[\"']?([\\w-]+)", RegexOption.IGNORE_CASE)
-        val name = contentType?.let { re.find(it)?.groupValues?.get(1) }
-            ?: re.find(String(bytes, 0, minOf(bytes.size, 4096), Charsets.ISO_8859_1))?.groupValues?.get(1)
-        return try { if (name != null) Charset.forName(name) else Charsets.UTF_8 } catch (_: Exception) { Charsets.UTF_8 }
-    }
-
-    /** (제목, 이미지 후보 주소들) — og:image → twitter:image → 터치 아이콘 → 파비콘 순 */
-    private fun parseMeta(html: String): Pair<String?, List<String>> {
-        val attrRe = Regex("([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
-        fun attrs(tag: String): Map<String, String> = attrRe.findAll(tag).associate { m ->
-            m.groupValues[1].lowercase() to
-                (m.groupValues[2].ifEmpty { m.groupValues[3].ifEmpty { m.groupValues[4] } })
-        }
-        fun unescape(s: String) = Html.fromHtml(s, Html.FROM_HTML_MODE_LEGACY).toString().trim()
-
-        val metas = HashMap<String, String>()
-        Regex("<meta\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(html).forEach {
-            val a = attrs(it.value)
-            val key = (a["property"] ?: a["name"])?.lowercase()
-            val content = a["content"]
-            if (key != null && !content.isNullOrBlank() && key !in metas) metas[key] = unescape(content)
-        }
-        val touchIcons = ArrayList<String>()
-        val icons = ArrayList<String>()
-        Regex("<link\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(html).forEach {
-            val a = attrs(it.value)
-            val rel = a["rel"]?.lowercase() ?: return@forEach
-            val href = a["href"]?.takeIf { h -> h.isNotBlank() } ?: return@forEach
-            if (rel.contains("apple-touch-icon")) touchIcons.add(unescape(href))
-            else if (rel.split(' ').contains("icon")) icons.add(unescape(href))
-        }
-        val title = metas["og:title"] ?: metas["twitter:title"]
-            ?: Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.get(1)?.let { unescape(it) }
-        val images = listOfNotNull(
-            metas["og:image:secure_url"], metas["og:image"], metas["og:image:url"],
-            metas["twitter:image"], metas["twitter:image:src"]
-        ) + touchIcons + icons
-        return title to images
-    }
-
     private fun resolve(base: String, ref: String): String? = try {
         val u = URL(URL(base), ref).toString()
         if (u.startsWith("http://") || u.startsWith("https://")) u else null
@@ -493,10 +531,13 @@ class HomeView @JvmOverloads constructor(
         null
     }
 
-    /** 이미지를 받아 썸네일 크기(가로 640)로 맞춤. 작은 아이콘은 어두운 바탕 가운데에 놓음 */
     private fun download(url: String, referer: String): Bitmap? {
         val conn = open(url, "image/avif,image/webp,image/*,*/*;q=0.8", referer)
-        val bytes = conn.inputStream.use { readLimited(it, 6 * 1024 * 1024) }
+        return decode(conn.inputStream.use { readLimited(it, 6 * 1024 * 1024) })
+    }
+
+    /** 이미지를 썸네일 크기(640x400)로 맞춤. 작은 아이콘은 어두운 바탕 가운데에 놓음 */
+    private fun decode(bytes: ByteArray): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -528,5 +569,28 @@ class HomeView @JvmOverloads constructor(
             canvas.drawBitmap(src, Rect(cx, cy, cx + cw, cy + ch), Rect(0, 0, w, h), paint)
         }
         return out
+    }
+
+    private companion object {
+        /** 페이지 안에서 실행: 그 페이지의 og:image·제목을 읽고, 가능하면 이미지까지 직접 받아서 넘김 */
+        const val THUMB_JS = """(function(){
+  function m(k){var e=document.querySelector('meta[property="'+k+'"],meta[name="'+k+'"]');return e?(e.getAttribute('content')||''):'';}
+  var a=document.createElement('a');
+  function abs(u){if(!u)return '';a.href=u;return a.href;}
+  var img=abs(m('og:image:secure_url')||m('og:image')||m('og:image:url')||m('twitter:image')||m('twitter:image:src'));
+  var ic=document.querySelector('link[rel~="apple-touch-icon"],link[rel~="icon"]');
+  var out={img:img,icon:ic?abs(ic.getAttribute('href')):'',title:m('og:title')||document.title||''};
+  var sent=false;
+  function send(){if(sent)return;sent=true;__cvThumb.done(JSON.stringify(out));}
+  if(!img){send();return;}
+  setTimeout(send,6000);
+  fetch(img,{credentials:'include'}).then(function(r){if(!r.ok)throw 0;return r.blob();}).then(function(b){
+    if(b.size>4000000)throw 0;
+    var fr=new FileReader();
+    fr.onload=function(){out.data=String(fr.result).split(',')[1]||'';send();};
+    fr.onerror=send;
+    fr.readAsDataURL(b);
+  }).catch(send);
+})()"""
     }
 }

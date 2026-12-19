@@ -1,5 +1,5 @@
 {
-  "versionCode": 8,
-  "versionName": "1.7",
-  "notes": "홈 화면: 썸네일 그리드로 자주 가는 사이트 열기"
+  "versionCode": 9,
+  "versionName": "1.8",
+  "notes": "홈 썸네일: 해당 페이지의 대표 이미지를 정확히 가져오기"
 }
