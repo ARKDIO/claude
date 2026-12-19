@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">맨 위로</string>
+    <string name="service_label">맨 위로 (스크롤 올리기)</string>
+    <string name="service_description">화면 상단을 터치하거나 화살표 버튼을 누르면 보고 있는 화면을 맨 위로 올려 줍니다. 스크롤할 영역을 찾고 스크롤 동작을 대신 수행하기 위해 접근성 권한을 사용하며, 화면 내용을 저장하거나 외부로 보내지 않습니다.</string>
+</resources>
