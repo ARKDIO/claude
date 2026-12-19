@@ -55,9 +55,7 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
     }
     override fun onInterrupt() = Unit
 
-    override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) {
-        if (key != Prefs.SPEED && key != Prefs.ADAPTIVE) attach()
-    }
+    override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) = attach()
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -240,9 +238,6 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
             AccessibilityAction.ACTION_SCROLL_UP.id
         else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
 
-        // 전체 속도(1~5)와, 멀리 내려갔을수록 빨라지는 옵션
-        val speed = SPEED_FACTORS[prefs.getInt(Prefs.SPEED, 3).coerceIn(1, 5) - 1]
-        val adaptive = prefs.getBoolean(Prefs.ADAPTIVE, true)
         var count = 0
         val step = object : Runnable {
             override fun run() {
@@ -250,29 +245,14 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
                 val moved = try { node.performAction(action) } catch (_: Exception) { false }
                 count++
                 // 더 못 올라가면(맨 위) 끝. 아주 긴 화면에서도 멈추도록 횟수 제한
-                if (moved && count < 400) handler.postDelayed(this, stepDelay(count, speed, adaptive))
+                // 쉬는 시간 없이 바로 다음 동작을 이어서 가장 빠르게 올림
+                if (moved && count < 600) handler.post(this)
             }
         }
         step.run()
     }
 
-    /**
-     * 한 화면씩 올리는 동작 사이의 쉬는 시간(ms).
-     * 조금만 내려간 화면은 처음 몇 번이 천천히 이어져 부드럽게 올라가고,
-     * 많이 내려간 화면은 횟수가 쌓일수록 간격이 줄어 빠르게 올라감.
-     */
-    private fun stepDelay(count: Int, speed: Float, adaptive: Boolean): Long {
-        val base = if (adaptive) {
-            // 170ms에서 시작해 한 번마다 22%씩 줄어 14ms까지
-            maxOf(14.0, 170.0 * Math.pow(0.78, (count - 1).toDouble()))
-        } else 60.0
-        return maxOf(4.0, base / speed).toLong()
-    }
-
     companion object {
-        /** 전체 속도 1(느리게)~5(아주 빠르게)의 배수 */
-        private val SPEED_FACTORS = floatArrayOf(0.45f, 0.7f, 1f, 1.6f, 2.6f)
-
         /** 설정 화면에 보여줄 현재 상태 */
         @Volatile var running = false
         @Volatile var stripInfo = "아직 시작하지 않았어요"

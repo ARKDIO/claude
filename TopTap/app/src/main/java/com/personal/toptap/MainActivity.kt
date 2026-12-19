@@ -31,8 +31,6 @@ object Prefs {
     const val HAPTIC = "haptic"
     const val SHOW_AREA = "show_area"
     const val OFF_IN_LANDSCAPE = "off_in_landscape"
-    const val SPEED = "speed"
-    const val ADAPTIVE = "adaptive_speed"
     const val OFF_IN_FULLSCREEN = "off_in_fullscreen_v2"
 }
 
@@ -86,31 +84,6 @@ class MainActivity : Activity() {
         }.margin(top = 18))
 
         // 설정 카드
-        // 속도 카드
-        val speedNames = arrayOf("느리게", "조금 느리게", "보통", "빠르게", "아주 빠르게")
-        val speedLabel = text("", 13f, GRAY)
-        fun showSpeed(v: Int) { speedLabel.text = "전체 속도: " + speedNames[v - 1] }
-        showSpeed(prefs.getInt(Prefs.SPEED, 3).coerceIn(1, 5))
-        col.addView(card().apply {
-            addView(text("올라가는 속도", 15f, Color.WHITE, bold = true))
-            addView(speedLabel.pad(top = 10, bottom = 2))
-            addView(android.widget.SeekBar(this@MainActivity).apply {
-                max = 4
-                progress = prefs.getInt(Prefs.SPEED, 3).coerceIn(1, 5) - 1
-                setPadding(px(12), px(10), px(12), px(10))
-                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
-                        showSpeed(value + 1)
-                        prefs.edit().putInt(Prefs.SPEED, value + 1).apply()
-                    }
-                    override fun onStartTrackingTouch(bar: android.widget.SeekBar?) = Unit
-                    override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
-                })
-            })
-            addView(switch("내려간 만큼 속도 조절", Prefs.ADAPTIVE, true))
-            addView(text("조금 내려갔을 땐 부드럽게, 많이 내려갔을 땐 점점 빠르게 올라가요. 끄면 처음부터 끝까지 같은 속도예요.", 12f, GRAY))
-        }.margin(top = 14))
-
         col.addView(card().apply {
             addView(switch("사용", Prefs.ENABLED, true))
             addView(label("누르는 위치"))
@@ -170,7 +143,7 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        diag.text = "버전 1.4\n" +
+        diag.text = "버전 1.5\n" +
             "접근성 스위치: " + (if (isServiceOn()) "켜짐" else "꺼짐") + "\n" +
             "서비스 실행: " + (if (TopTapService.running) "실행 중" else "실행 안 됨") + "\n" +
             TopTapService.stripInfo + "\n" +
