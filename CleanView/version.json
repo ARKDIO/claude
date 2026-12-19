@@ -1,5 +1,5 @@
 {
-  "versionCode": 6,
-  "versionName": "1.5",
-  "notes": "즐겨찾기: 이름 직접 입력, 이름만 보이는 버튼 목록"
+  "versionCode": 7,
+  "versionName": "1.6",
+  "notes": "크롬과 같은 방식으로 사이트 열기 (User-Agent, 인증서 경고, 앱 링크 대체 주소)"
 }

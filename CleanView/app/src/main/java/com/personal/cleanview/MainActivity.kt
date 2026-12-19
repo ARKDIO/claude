@@ -68,6 +68,9 @@ class MainActivity : Activity() {
     private val twoStart = FloatArray(4)
     private val mediaUrls = ArrayList<String>()
 
+    /** 인증서 문제를 알고도 "계속 열기"를 고른 사이트 (앱을 켜 둔 동안만 기억) */
+    private val sslAllowed = HashSet<String>()
+
     @Volatile
     private var adBlock = true
     private var hideMode = false
@@ -567,7 +570,7 @@ class MainActivity : Activity() {
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = true
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = userAgentString.replace("; wv", "")
+            userAgentString = userAgentString.replace("; wv", "").replace(" Version/4.0", "")
         }
         web.setBackgroundColor(Color.BLACK)
 
@@ -608,11 +611,72 @@ class MainActivity : Activity() {
                         }
                         return true
                     }
+                    "intent" -> {
+                        val fallback = intentFallback(uri.toString())
+                        if (fallback != null && request.isForMainFrame) view.loadUrl(fallback)
+                        else blockedToast("외부 앱 실행을 차단했어요")
+                        return true
+                    }
                     else -> {
                         blockedToast("외부 앱 실행을 차단했어요")
                         return true
                     }
                 }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError
+            ) {
+                val host = try { Uri.parse(error.url).host } catch (_: Exception) { null }
+                val pageHost = try { Uri.parse(view.url).host } catch (_: Exception) { null }
+                when {
+                    host != null && host in sslAllowed -> handler.proceed()
+                    // 페이지 자체가 아닌 하위 리소스의 인증서 오류는 조용히 막음
+                    host == null || isFinishing || (pageHost != null && host != pageHost) -> handler.cancel()
+                    else -> AlertDialog.Builder(this@MainActivity)
+                        .setTitle("보안 인증서 문제")
+                        .setMessage("$host 의 보안 인증서를 확인할 수 없어요.\n그래도 열까요?")
+                        .setPositiveButton("계속 열기") { _, _ ->
+                            sslAllowed.add(host)
+                            handler.proceed()
+                        }
+                        .setNegativeButton("취소") { _, _ -> handler.cancel() }
+                        .setOnCancelListener { handler.cancel() }
+                        .show()
+                }
+            }
+
+            override fun onReceivedHttpAuthRequest(
+                view: WebView, handler: android.webkit.HttpAuthHandler, host: String?, realm: String?
+            ) {
+                if (isFinishing) {
+                    handler.cancel()
+                    return
+                }
+                val d = resources.displayMetrics.density
+                val user = EditText(this@MainActivity).apply { hint = "아이디"; setSingleLine() }
+                val pass = EditText(this@MainActivity).apply {
+                    hint = "비밀번호"
+                    setSingleLine()
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                        android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                val box = android.widget.LinearLayout(this@MainActivity).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    setPadding((22 * d).toInt(), (8 * d).toInt(), (22 * d).toInt(), 0)
+                    addView(user)
+                    addView(pass)
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("로그인 필요")
+                    .setMessage(host ?: "")
+                    .setView(box)
+                    .setPositiveButton("확인") { _, _ ->
+                        handler.proceed(user.text.toString(), pass.text.toString())
+                    }
+                    .setNegativeButton("취소") { _, _ -> handler.cancel() }
+                    .setOnCancelListener { handler.cancel() }
+                    .show()
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -1016,6 +1080,20 @@ class MainActivity : Activity() {
     }
 
     // ───────────────────────── 도메인 판별 ─────────────────────────
+
+    /** intent:// 주소에서 크롬이 대신 여는 웹 주소(browser_fallback_url 또는 http 주소)를 꺼냄 */
+    private fun intentFallback(url: String): String? = try {
+        val i = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+        val fb = i.getStringExtra("browser_fallback_url")
+        val data = i.data?.toString()
+        when {
+            fb != null && isHttp(fb) -> fb
+            data != null && isHttp(data) -> data
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
 
     private fun isHttp(url: String) = url.startsWith("http://") || url.startsWith("https://")
 
