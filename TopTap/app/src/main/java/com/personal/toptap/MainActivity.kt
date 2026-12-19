@@ -40,6 +40,14 @@ class MainActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var status: TextView
     private lateinit var openSettings: Button
+    private lateinit var diag: TextView
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            refresh()
+            ticker.postDelayed(this, 1000)
+        }
+    }
     private val d by lazy { resources.displayMetrics.density }
     private fun px(v: Int) = (v * d).toInt()
 
@@ -103,6 +111,13 @@ class MainActivity : Activity() {
             addView(switch("누르는 영역을 빨갛게 보이기 (위치 확인용)", Prefs.SHOW_AREA, false))
         }.margin(top = 14))
 
+        // 지금 상태 (문제가 있을 때 이 부분을 찍어 보내면 원인을 알 수 있음)
+        diag = text("", 12f, GRAY)
+        col.addView(card().apply {
+            addView(text("지금 상태", 13f, Color.WHITE, bold = true))
+            addView(diag.pad(top = 6))
+        }.margin(top = 14))
+
         col.addView(
             text(
                 "· 상태바를 아래로 쓸어내리면 평소처럼 알림창이 열려요.\n" +
@@ -119,6 +134,21 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ticker.post(tick)
+    }
+
+    override fun onPause() {
+        ticker.removeCallbacks(tick)
+        super.onPause()
+    }
+
+    private fun refresh() {
+        diag.text = "버전 1.2\n" +
+            "접근성 스위치: " + (if (isServiceOn()) "켜짐" else "꺼짐") + "\n" +
+            "서비스 실행: " + (if (TopTapService.running) "실행 중" else "실행 안 됨") + "\n" +
+            TopTapService.stripInfo + "\n" +
+            "눌린 횟수: " + TopTapService.taps + "\n" +
+            "마지막 동작: " + TopTapService.lastScroll
         val on = isServiceOn()
         status.text = if (on) "● 켜져 있어요" else "○ 아직 꺼져 있어요"
         status.setTextColor(if (on) Color.rgb(60, 210, 120) else Color.rgb(255, 150, 60))

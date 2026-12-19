@@ -42,13 +42,17 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
     private var scrollToken = 0
 
     override fun onServiceConnected() {
+        running = true
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
         prefs.registerOnSharedPreferenceChangeListener(this)
         attach()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // 터치 영역이 떨어져 있으면 다시 붙임
+        if (strip == null && ::prefs.isInitialized) attach()
+    }
     override fun onInterrupt() = Unit
 
     override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) = attach()
@@ -59,6 +63,8 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
     }
 
     override fun onDestroy() {
+        running = false
+        stripInfo = "서비스가 꺼졌어요"
         if (::prefs.isInitialized) prefs.unregisterOnSharedPreferenceChangeListener(this)
         detach()
         super.onDestroy()
@@ -75,9 +81,15 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
     /** 설정에 맞춰 터치 영역을 다시 붙임 */
     private fun attach() {
         detach()
-        if (!prefs.getBoolean(Prefs.ENABLED, true)) return
+        if (!prefs.getBoolean(Prefs.ENABLED, true)) {
+            stripInfo = "앱에서 \"사용\"이 꺼져 있어요"
+            return
+        }
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        if (landscape && prefs.getBoolean(Prefs.OFF_IN_LANDSCAPE, true)) return
+        if (landscape && prefs.getBoolean(Prefs.OFF_IN_LANDSCAPE, true)) {
+            stripInfo = "가로 화면이라 꺼져 있어요"
+            return
+        }
 
         val dm = resources.displayMetrics
         val region = prefs.getString(Prefs.REGION, Prefs.REGION_RIGHT)
@@ -98,9 +110,17 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
             Prefs.REGION_RIGHT -> Gravity.END
             else -> Gravity.CENTER_HORIZONTAL
         }
+        lp.x = 0
+        lp.y = 0
         if (Build.VERSION.SDK_INT >= 28) {
             lp.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            // 상태바 자리까지 밀려나지 않고 화면 맨 위에 그대로 붙게 함
+            lp.fitInsetsTypes = 0
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
         statusBarVisible = true
         val v = Strip(this)
@@ -111,7 +131,15 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
             wm.addView(v, lp)
             strip = v
             stripParams = lp
-        } catch (_: Exception) {
+            stripInfo = "터치 영역을 붙였어요 (위치 확인 중)"
+            v.post {
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                stripInfo = "터치 영역: 왼쪽 ${loc[0]}, 위 ${loc[1]}, 가로 ${v.width}, 세로 ${v.height}" +
+                    " / 화면 ${dm.widthPixels}x${dm.heightPixels}"
+            }
+        } catch (e: Throwable) {
+            stripInfo = "터치 영역을 붙이지 못했어요: ${e.javaClass.simpleName} ${e.message ?: ""}"
         }
     }
 
@@ -176,6 +204,7 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
         }
 
         private fun onTap(now: Long) {
+            taps++
             if (prefs.getBoolean(Prefs.DOUBLE_TAP, false)) {
                 if (now - lastTapAt > 350) {
                     lastTapAt = now
@@ -197,9 +226,11 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
         val root = try { rootInActiveWindow } catch (_: Exception) { null }
         val node = root?.let { findScrollable(it) }
         if (node == null) {
+            lastScroll = if (root == null) "화면 정보를 읽지 못해 쓸어내리기로 대신함" else "스크롤 영역을 못 찾아 쓸어내리기로 대신함"
             flingDown(token, 3)
             return
         }
+        lastScroll = "스크롤 영역 찾음: ${node.className}"
         val action = if (node.actionList.contains(AccessibilityAction.ACTION_SCROLL_UP))
             AccessibilityAction.ACTION_SCROLL_UP.id
         else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
@@ -215,6 +246,14 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
             }
         }
         step.run()
+    }
+
+    companion object {
+        /** 설정 화면에 보여줄 현재 상태 */
+        @Volatile var running = false
+        @Volatile var stripInfo = "아직 시작하지 않았어요"
+        @Volatile var taps = 0
+        @Volatile var lastScroll = "-"
     }
 
     /** 화면에서 가장 큰 "세로로 스크롤되는" 영역 찾기 */
