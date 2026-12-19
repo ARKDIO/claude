@@ -31,7 +31,7 @@ object Prefs {
     const val HAPTIC = "haptic"
     const val SHOW_AREA = "show_area"
     const val OFF_IN_LANDSCAPE = "off_in_landscape"
-    const val OFF_IN_FULLSCREEN = "off_in_fullscreen"
+    const val OFF_IN_FULLSCREEN = "off_in_fullscreen_v2"
 }
 
 /** 설정 화면. 한 번 켜두면 어느 앱에서든 동작하고, 폰을 껐다 켜도 유지됨 */
@@ -107,7 +107,7 @@ class MainActivity : Activity() {
             addView(switch("두 번 눌러야 동작 (실수 방지)", Prefs.DOUBLE_TAP, false).margin(top = 8))
             addView(switch("누를 때 진동", Prefs.HAPTIC, true))
             addView(switch("가로 화면에서는 끄기", Prefs.OFF_IN_LANDSCAPE, true))
-            addView(switch("전체화면(영상·게임)에서는 끄기", Prefs.OFF_IN_FULLSCREEN, true))
+            addView(switch("전체화면(영상·게임)에서는 끄기 (시험 기능)", Prefs.OFF_IN_FULLSCREEN, false))
             addView(switch("누르는 영역을 빨갛게 보이기 (위치 확인용)", Prefs.SHOW_AREA, false))
         }.margin(top = 14))
 
@@ -143,11 +143,12 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        diag.text = "버전 1.2\n" +
+        diag.text = "버전 1.3\n" +
             "접근성 스위치: " + (if (isServiceOn()) "켜짐" else "꺼짐") + "\n" +
             "서비스 실행: " + (if (TopTapService.running) "실행 중" else "실행 안 됨") + "\n" +
             TopTapService.stripInfo + "\n" +
-            "눌린 횟수: " + TopTapService.taps + "\n" +
+            "터치 받기: " + TopTapService.touchInfo + "\n" +
+            "손이 닿은 횟수: " + TopTapService.touches + " / 눌린 횟수: " + TopTapService.taps + "\n" +
             "마지막 동작: " + TopTapService.lastScroll
         val on = isServiceOn()
         status.text = if (on) "● 켜져 있어요" else "○ 아직 꺼져 있어요"

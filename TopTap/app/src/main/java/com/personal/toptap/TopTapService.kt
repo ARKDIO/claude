@@ -123,6 +123,7 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
         statusBarVisible = true
+        touchInfo = "켜짐"
         val v = Strip(this)
         v.setBackgroundColor(
             if (prefs.getBoolean(Prefs.SHOW_AREA, false)) Color.argb(110, 255, 59, 48) else Color.TRANSPARENT
@@ -155,7 +156,8 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
         statusBarVisible = visible
         val v = strip ?: return
         val lp = stripParams ?: return
-        val off = !visible && prefs.getBoolean(Prefs.OFF_IN_FULLSCREEN, true)
+        val off = !visible && prefs.getBoolean(Prefs.OFF_IN_FULLSCREEN, false)
+        touchInfo = (if (off) "꺼짐" else "켜짐") + " (상태바 보임 판정: " + (if (visible) "예" else "아니오") + ")"
         lp.flags = if (off) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         try { wm.updateViewLayout(v, lp) } catch (_: Exception) { }
@@ -186,6 +188,7 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    touches++
                     downX = e.rawX; downY = e.rawY; downAt = e.eventTime; swiped = false
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -253,6 +256,8 @@ class TopTapService : AccessibilityService(), SharedPreferences.OnSharedPreferen
         @Volatile var running = false
         @Volatile var stripInfo = "아직 시작하지 않았어요"
         @Volatile var taps = 0
+        @Volatile var touchInfo = "-"
+        @Volatile var touches = 0
         @Volatile var lastScroll = "-"
     }
 
