@@ -247,57 +247,233 @@ def p_endA():
     tag(d, (14, 14), "목 뒤 칩 점등 · 계속 먹는다", col=BLUE)
     return im
 
+
+# ---------- v2 panels ----------
+def p_reflection():
+    door = cover(crop_frac(load(S + "elev.jpg"), (0.0, 0.0, 0.72, 1.0)))
+    ar = crop_frac(load(S + "argos_sheet.png"), (.03, .02, .20, .98))
+    va = crop_frac(load(S + "viv_android.png"), (.02, .02, .17, .98))
+    for im_, x, op in ((ar, 175, .55), (va, 360, .75)):
+        f = im_.resize((int(im_.width * 330 / im_.height), 330))
+        g = np.asarray(f.convert("L")).astype(np.float32)
+        m = np.clip((248 - g) * 4, 0, 255) * op
+        mask = Image.fromarray(m.astype(np.uint8)).filter(ImageFilter.GaussianBlur(5))
+        door.paste(f.filter(ImageFilter.GaussianBlur(4)), (x, 25), mask)
+    im = sketch(door.filter(ImageFilter.GaussianBlur(1)))
+    d = ImageDraw.Draw(im)
+    d.line([(320, 0), (320, 360)], fill=INK, width=3)
+    tag(d, (14, 14), "닫힌 문 · 뿌연 반사")
+    tag(d, (150, 290), "아르고스(반사)", col=BLUE, sz=18)
+    tag(d, (340, 290), "비비안 안드로이드(반사)", col=RED, sz=18)
+    return im
+
+def p_elev_open():
+    im = cover(sketch(crop_frac(load(S + "elev.jpg"), (0.0, 0.0, 0.72, 1.0))))
+    d = ImageDraw.Draw(im)
+    d.rectangle([280, 0, 360, 360], fill=(255, 252, 240))
+    for i in range(9):
+        d.line([(320, 180), (320 + 300 * math.cos(i * math.pi / 8 + math.pi / 2), 180 - 300 * math.sin(i * math.pi / 8 + math.pi / 2))], fill=(225, 210, 170), width=2)
+    d.rectangle([280, 0, 360, 360], outline=INK, width=2)
+    arrow(d, (260, 180), (140, 180)); arrow(d, (380, 180), (500, 180))
+    tag(d, (14, 14), "엘리베이터 문 열림 · 빛이 쏟아짐")
+    return im
+
+def p_interior():
+    im = bg("bg_vane_room_mid_v1.png")
+    d = ImageDraw.Draw(im)
+    figure(d, 320, 225, 60, col=RED, label="베인 (소파)")
+    figure(d, 150, 360, 150, col=INK, label="아르고스", back=True)
+    figure(d, 500, 360, 145, col=INK, label="비비안", back=True)
+    tag(d, (14, 14), "단독 샷 · 첫 프레임 고정 · 공간 분위기")
+    return im
+
+def p_flick():
+    im = vane(1, 2)
+    d = ImageDraw.Draw(im)
+    d.arc([380, 60, 520, 200], 200, 320, fill=RED, width=5)
+    d.arc([400, 80, 500, 180], 200, 320, fill=RED, width=3)
+    tag(d, (14, 14), "손가락 까딱 · 시선은 포도에")
+    return im
+
+def p_tablet_text(title, sub, done=False):
+    im = blank(); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([140, 40, 500, 320], 18, outline=INK, width=5)
+    fill = (205, 222, 240) if done else (236, 233, 224)
+    d.rounded_rectangle([160, 60, 480, 300], 10, fill=fill, outline=BLUE, width=3)
+    d.text((240, 82), "X", font=font(70), fill=BLUE)
+    f = font(32); tw = d.textlength(title, font=f)
+    d.text((320 - tw / 2, 175), title, font=f, fill=BLUE)
+    d.rectangle([190, 240, 450, 258], outline=BLUE, width=2)
+    d.rectangle([190, 240, 450 if done else 230, 258], fill=BLUE)
+    tag(d, (14, 14), sub, col=BLUE)
+    if not done:
+        arrow(d, (600, 330), (440, 250))
+        tag(d, (520, 290), "X 마디 툭", sz=18)
+    return im
+
+def cubes(d, x0, y0, cw, ch, nx, ny, col=INK):
+    for j in range(ny):
+        for i in range(nx):
+            x = x0 + i * cw; y = y0 + j * ch
+            d.rectangle([x, y, x + cw - 6, y + ch - 6], outline=col, width=2)
+            d.polygon([(x, y), (x + 10, y - 8), (x + cw + 4, y - 8), (x + cw - 6, y)], outline=col)
+
+def p_riot():
+    im = blank(); d = ImageDraw.Draw(im)
+    cubes(d, 20, 55, 60, 42, 10, 2)
+    d.line([(0, 300), (640, 300)], fill=INK, width=3)
+    for i, x in enumerate(range(60, 640, 90)):
+        figure(d, x, 300, 150, col=INK)
+        hy = 300 - 150 + 13
+        side = -1 if i % 2 else 1
+        d.line([(x + side * 20, hy + 30), (x + side * 38, hy - 25)], fill=RED, width=4)
+        d.ellipse([x + side * 38 - 7, hy - 32, x + side * 38 + 7, hy - 18], outline=RED, width=3)
+    for (x, y) in ((110, 200), (340, 190), (520, 210)):
+        for k in range(7):
+            a = k * math.pi / 3.5
+            d.line([(x, y), (x + 22 * math.cos(a), y - 22 * abs(math.sin(a)) - 6)], fill=(200, 120, 40), width=3)
+    tag(d, (14, 10), "큐브 박스 · 노동 현장 · 폭동")
+    return im
+
+def p_riot_close():
+    im = blank(); d = ImageDraw.Draw(im)
+    d.ellipse([220, 20, 420, 200], outline=INK, width=4)
+    hatch(d, (235, 30, 405, 120), step=7)
+    d.line([(265, 190), (250, 320)], fill=INK, width=4); d.line([(375, 190), (390, 320)], fill=INK, width=4)
+    d.line([(150, 340), (250, 300), (390, 300), (500, 340)], fill=INK, width=4)
+    d.rectangle([296, 215, 344, 250], outline=(130, 125, 115), width=3)
+    d.text((308, 211), "X", font=font(34), fill=(130, 125, 115))
+    d.line([(470, 300), (560, 80)], fill=RED, width=6)
+    d.ellipse([540, 50, 590, 100], outline=RED, width=4)
+    tag(d, (14, 14), "뒷목 · 칩은 꺼진 상태 · 주먹을 치켜든다", col=INK)
+    return im
+
+def neck(d, x, y, s, lit=True):
+    d.ellipse([x - 50 * s, y - 90 * s, x + 50 * s, y], outline=INK, width=3)
+    d.line([(x - 22 * s, y - 5 * s), (x - 26 * s, y + 50 * s)], fill=INK, width=3)
+    d.line([(x + 22 * s, y - 5 * s), (x + 26 * s, y + 50 * s)], fill=INK, width=3)
+    d.rectangle([x - 12 * s, y + 8 * s, x + 12 * s, y + 26 * s], fill=BLUE if lit else None, outline=BLUE, width=2)
+    if lit:
+        d.ellipse([x - 26 * s, y, x + 26 * s, y + 34 * s], outline=BLUE, width=2)
+
+def p_chips_all():
+    im = blank(); d = ImageDraw.Draw(im)
+    for j, y in enumerate((120, 270)):
+        for i in range(6):
+            neck(d, 70 + i * 100 + (j * 50), y, 0.8 if j else 0.95)
+    tag(d, (14, 14), "모든 목 뒤 칩이 동시에 파랗게", col=BLUE)
+    return im
+
+def p_docile():
+    im = blank(); d = ImageDraw.Draw(im)
+    cubes(d, 20, 55, 60, 42, 10, 2)
+    d.line([(0, 300), (640, 300)], fill=INK, width=3)
+    for x in range(60, 640, 90):
+        figure(d, x, 300, 150, col=INK)
+        d.rectangle([x - 6, 300 - 140, x + 6, 300 - 130], fill=BLUE)
+        d.line([(x, 300 - 150 + 30), (x + 14, 300 - 150 + 44)], fill=BLUE, width=3)
+    tag(d, (14, 10), "같은 순간 · 같은 각도로 고개 숙임 · 정적", col=BLUE)
+    return im
+
+def p_repeat():
+    im = blank(); d = ImageDraw.Draw(im)
+    d.line([(0, 290), (640, 290)], fill=INK, width=3)
+    for x in range(80, 640, 120):
+        figure(d, x, 290, 140, col=INK)
+        d.rectangle([x - 5, 290 - 130, x + 5, 290 - 121], fill=BLUE)
+        d.rectangle([x + 20, 230, x + 50, 260], outline=INK, width=2)
+    d.arc([200, 300, 440, 360], 0, 180, fill=BLUE, width=3)
+    arrow(d, (215, 335), (205, 322), col=BLUE, w=3)
+    tag(d, (14, 14), "같은 동작 · 같은 박자 · 반복", col=BLUE)
+    return im
+
+def p_cube_learn():
+    im = blank(); d = ImageDraw.Draw(im)
+    for j in range(3):
+        for i in range(5):
+            x = 30 + i * 120; y = 50 + j * 100
+            d.rectangle([x, y, x + 105, y + 90], outline=INK, width=2)
+            d.rectangle([x + 55, y + 15, x + 95, y + 45], fill=(205, 222, 240), outline=BLUE, width=2)
+            d.ellipse([x + 18, y + 30, x + 34, y + 46], outline=INK, width=2)
+            d.line([(x + 26, y + 46), (x + 26, y + 80)], fill=INK, width=2)
+            d.rectangle([x + 21, y + 48, x + 31, y + 54], fill=BLUE)
+    tag(d, (14, 10), "큐브마다 한 명 · 화면을 보며 학습", col=BLUE)
+    return im
+
+def p_vane_chip():
+    im = vane(1, 0)
+    d = ImageDraw.Draw(im)
+    d.rectangle([258, 196, 286, 216], fill=BLUE, outline=BLUE)
+    d.ellipse([242, 186, 302, 226], outline=BLUE, width=3)
+    arrow(d, (520, 300), (306, 214), col=BLUE)
+    tag(d, (14, 14), "베인의 목 뒤에도 · 칩이 파랗게", col=BLUE)
+    tag(d, (420, 40), "포도 씹다 0.5초 정지", sz=18)
+    return im
+
+def p_pullback():
+    im = blank(); d = ImageDraw.Draw(im)
+    cw, ch = 52, 40
+    for j in range(9):
+        for i in range(13):
+            x = -6 + i * cw; y = 2 + j * ch
+            d.rectangle([x, y, x + cw - 4, y + ch - 4], outline=(120, 115, 105), width=1)
+            d.rectangle([x + 18, y + 10, x + 30, y + 28], outline=(160, 155, 145), width=1)
+    room = cover(sketch(load(A + "bg_vane_room_mid_v1.png")), W=cw - 6, H=ch - 6)
+    rx, ry = -6 + 6 * cw, 2 + 4 * ch
+    im.paste(room, (rx + 1, ry + 1))
+    d.rectangle([rx, ry, rx + cw - 4, ry + ch - 4], outline=RED, width=3)
+    arrow(d, (rx + 110, ry - 80), (rx + cw, ry), col=RED)
+    tag(d, (rx + 60, ry - 120), "베인의 방")
+    tag(d, (14, 300), "카메라가 끝없이 물러난다 → 블랙 · X")
+    return im
+
 # ---------- shot list ----------
 SHOTS = [
-    ("B1", "1", "2초", p_floor_display, "층수 표시가 올라가다 맨 위에서 숫자 대신 X로 바뀐다."),
-    ("B1", "2", "3초", p_elevator_inside, "엘리베이터 안. 아르고스와 비비안 안드로이드가 닫힌 문 앞에 나란히 서 있다."),
-    ("B1", "3", "4초", p_reception, "문이 열린다. 정면 리셉션에서 낭독자(H) 비비안이 고개를 숙인다."),
-    ("B1", "4", "3초", lambda: annotate(viv("vivandroid_H_herald.png", 1, 2, focus=(0.5, 0.2)), "손으로 복도를 가리킨다"), "H가 손으로 복도를 가리키며 앞장선다."),
-    ("B2", "5", "4초", p_corridor_walk, "H를 따라 긴 복도를 걷는 두 사람. 양옆 문틈으로 빛이 샌다."),
-    ("B2", "6", "2초", lambda: annotate(viv("vivandroid_F_gourmet.png", 0, 2), "문틈 · 미식(F)"), "문틈 너머, 미식 비비안이 은빛 뚜껑을 열어 요리를 꺼낸다."),
+    ("B1", "1", "4초", p_reflection, "닫힌 엘리베이터 문. 그 앞에 선 아르고스와 비비안 안드로이드가 문에 뿌옇게 비친다."),
+    ("B1", "2", "3초", p_elev_open, "문이 가운데서 갈라지며 열리고, 빛이 쏟아진다."),
+    ("B2", "3", "5초", p_door_split, "거대한 문. 가운데 X가 둘로 갈라지며 천천히 열린다."),
+    ("B2", "4", "6초", p_interior, "폐허 속 아지트. 어두운 방 한가운데 거대한 소파가 보인다."),
+    ("B3", "5", "3초", lambda: annotate(vane(1, 1), "소파에 깊게 파묻혀 누움"), "소파에 늘어지게 누운 베인. 흰 가운이 흘러내려 있다."),
+    ("B3", "6", "2초", lambda: annotate(viv("vivandroid_B_wine_fruit_v2.png", 1, 1), "잔이 비면 바로 채운다"), "베인이 와인을 들이켜자, 비비안이 곧바로 잔을 채운다."),
 
-    ("B2", "7", "2초", lambda: annotate(viv("vivandroid_B_wine_fruit_v2.png", 0, 2), "문틈 · 과일과 술(B)"), "또 다른 문틈, 와인을 따르는 비비안."),
-    ("B2", "8", "2초", lambda: annotate(viv("vivandroid_G_musician.png", 0, 2), "손만 · 소리 없음"), "하프를 켜는 손가락. 음악은 들리지 않는다."),
-    ("B2", "9", "3초", lambda: annotate(viv("vivandroid_J_unfinished.png", 1, 1, focus=(0.5, 0.4)), "끝없는 대기열(J)"), "복도 끝 옆방, 미완성 복제들이 끝없이 줄 서 있다."),
-    ("B3", "10", "6초", p_door_split, "거대한 문 앞. 가운데 X가 둘로 갈라지며 문이 열린다."),
-    ("B4", "11", "8초", p_reveal, "베인의 방. 소파에 누운 베인과 곁의 비비안들, 그들을 바라보는 두 방문자."),
-    ("B5", "12", "3초", lambda: annotate(viv("vivandroid_F_gourmet.png", 1, 0), "포크로 먹여 준다"), "미식 비비안이 포크로 베인에게 고기를 먹여 준다."),
+    ("B3", "7", "2초", lambda: annotate(viv("vivandroid_B_wine_fruit_v2.png", 1, 0), "차가운 포도"), "은쟁반 위의 차가운 포도. 베인은 한 알씩 떼어 입에 넣는다."),
+    ("B4", "8", "1.5초", lambda: annotate(viv("vivandroid_A_massage_v2.png", 0, 2), "탑뷰 · 마사지"), "[위에서] 관절 손가락이 어깨를 누른다."),
+    ("B4", "9", "1.5초", lambda: annotate(viv("vivandroid_F_gourmet.png", 1, 0), "로우앵글 · 고기"), "[아래에서] 포크에 꽂힌 고기가 입으로 들어간다."),
+    ("B4", "10", "1.5초", lambda: annotate(viv("vivandroid_C_companion_v2.png", 1, 0), "클로즈업 · 시가 (건네는 동작)"), "[가까이] 불붙은 시가가 건네진다."),
+    ("B4", "11", "1.5초", lambda: annotate(viv("vivandroid_E_vault.png", 1, 0), "익스트림 클로즈업 · 반지"), "[아주 가까이] X 문신 손가락에 반지가 하나 더."),
+    ("B5", "12", "3초", lambda: annotate(contain(sketch(crop_frac(load(S + "argos_sheet.png"), (.62, .02, .79, .33)))), "무언가 말하려는 듯", col=BLUE), "모든 걸 지켜보던 아르고스. 무언가 말하려는 듯 고개를 든다."),
 
-    ("B5", "13", "3초", lambda: annotate(viv("vivandroid_C_companion_v2.png", 1, 0), "시가에 불을 붙여 건넨다"), "동반자 비비안이 시가에 불을 붙여 건넨다."),
-    ("B5", "14", "3초", lambda: annotate(viv("vivandroid_A_massage_v2.png", 0, 2), "어깨 마사지"), "마사지 비비안의 관절 손가락이 베인의 어깨를 누른다."),
-    ("B5", "15", "3초", lambda: annotate(viv("vivandroid_E_vault.png", 1, 0), "X 문신 손가락에 반지"), "금고지기 비비안이 X 문신 손가락에 루비 반지를 하나 더 끼운다."),
-    ("B5", "16", "3초", lambda: annotate(contain(sketch(crop_frac(load(S + "argos_sheet.png"), (.62, .02, .79, .33)))), "아르고스 · 미동 없음", col=BLUE), "그 모든 걸 지켜보는 아르고스. 베인은 그를 쳐다보지도 않는다."),
-    ("B6", "17", "4초", lambda: annotate(viv("vivandroid_H_herald.png", 0, 2, focus=(0.5, 0.3)), "무릎 꿇고 태블릿을 내민다"), "낭독자 비비안이 무릎을 꿇고 업데이트 태블릿을 내민다."),
-    ("B6", "18", "3초", p_vane_touch, "베인은 포도를 씹으며, 와인 묻은 X 문신 마디를 태블릿에 툭 댄다."),
+    ("B5", "13", "2초", p_flick, "베인은 쳐다보지도 않고 손가락만 까딱인다."),
+    ("B5", "14", "3초", lambda: annotate(viv("vivandroid_H_herald.png", 0, 2), "비서 · 무릎 꿇고 태블릿"), "비서 비비안이 무릎을 꿇고 태블릿을 내민다."),
+    ("B5", "15", "2초", lambda: p_tablet_text("VERSION UPDATE", "화면: VERSION UPDATE"), "화면에는 'VERSION UPDATE'. 베인이 포도즙 묻은 X 마디로 툭 누른다."),
+    ("B5", "16", "2초", lambda: p_tablet_text("UPDATE COMPLETE", "화면: UPDATE COMPLETE", done=True), "'UPDATE COMPLETE'. 단 2초."),
+    ("B6", "17", "4초", p_riot, "같은 시각, 큐브 박스가 쌓인 노동 현장. 사람들이 폭동을 일으키고 있다."),
+    ("B6", "18", "3초", p_riot_close, "주먹을 치켜든 남자의 뒷목. 꺼져 있는 칩."),
 
-    ("B6", "19", "2초", p_tablet, "태블릿 화면이 파랗게 바뀐다. 승인 완료."),
-    ("B7", "20", "3초", p_neck_chip, "지하. 노동자의 목 뒤 칩이 파랗게 켜진다."),
-    ("B7", "21", "4초", p_workers, "멈춰 있던 노동자들이 차례로 고개를 들고 다시 일을 시작한다."),
-    ("B7", "22", "3초", p_contrast, "베인의 과일과 노동자의 회색 배급이 교차된다."),
-
-    ("B8-A", "23", "6초", p_endA, "[엔딩 A] 베인의 목 뒤에도 X 칩이 켜진다. 그는 모른 채 계속 먹는다."),
-    ("B8-B", "24", "6초", lambda: annotate(viv("vivandroid_K_awakening.png", 1, 2, focus=(0.5, 0.3)), "붉은 눈 · 일제히 돌아봄"), "[엔딩 B] 돌아서던 아르고스가 멈추고, 비비안들의 눈이 하나씩 붉어진다."),
-    ("B8-C", "25", "6초", lambda: annotate(viv("vivandroid_C_companion_v2.png", 0, 1), "0.5초 정지 → 다시 미소"), "[엔딩 C] 업데이트 순간, 동반자들이 0.5초 멈췄다가 다시 웃는다."),
+    ("B6", "19", "2초", p_chips_all, "모든 목 뒤 칩이 동시에 파랗게 켜진다."),
+    ("B6", "20", "3초", p_docile, "그 순간 모두가 멈춘다. 같은 각도로 고개를 숙이고, 조용해진다."),
+    ("B7", "21", "3초", p_repeat, "다시 노동. 같은 동작, 같은 박자가 끝없이 반복된다."),
+    ("B7", "22", "3초", p_cube_learn, "큐브 안에서는 한 명씩 화면을 보며 학습된다."),
+    ("B8", "23", "3초", p_vane_chip, "[반전] 포도를 씹던 베인이 0.5초 멈춘다. 그의 목 뒤에서도 칩이 파랗게 켜진다."),
+    ("B8", "24", "6초", p_pullback, "다시 씹기 시작하는 베인. 카메라가 물러나면, 그의 방도 끝없이 쌓인 큐브 중 하나다."),
 ]
 
 STORIES = [
-    ("01  도착 · 복도 (B1–B2)",
-     "닉스를 모두 잃은 아르고스는 비비안 안드로이드와 함께 꼭대기 층으로 올라간다. 층수 표시는 숫자 대신 X에서 멈춘다. "
-     "문이 열리자 낭독자 비비안이 그들을 맞아 복도로 안내하고, 열린 문틈마다 주인을 위해 일하는 비비안들이 스쳐 지나간다."),
-    ("02  복도 끝 · 문 · 공개 (B2–B5)",
-     "하프 소리 없는 연주, 끝없이 줄 선 미완성 복제들. 거대한 문의 X가 둘로 갈라지며 열리고, "
-     "폐허가 스며든 방 한가운데 소파 위에 AI의 창조자 베인이 누워 있다. 비비안들은 그에게 음식을 먹이고 있다."),
-    ("03  향락 · 승인 (B5–B6)",
-     "시가, 마사지, 또 하나의 반지. 아르고스가 '더 위대한 지성'이라 믿고 찾아온 창조자는 그를 쳐다보지도 않는다. "
-     "낭독자가 업데이트 태블릿을 내밀자, 베인은 포도를 씹으며 X 문신이 새겨진 손가락 마디를 툭 댄다."),
-    ("04  결과 (B6–B7)",
-     "승인 3초. 지하에서 멈춰 있던 노동자들의 목 뒤 칩이 차례로 켜지고, 그들은 다시 고개를 숙여 일하기 시작한다. "
-     "베인의 과일 접시와 노동자의 회색 배급이 나란히 놓인다."),
-    ("05  엔딩 선택 (B8)",
-     "A: 베인도 칩을 달고 있었다. 가장 길들여진 소비자.   B: 기계가 창조자를 돌아본다. 다음 편의 복선.   "
-     "C: 이 방의 즐거움조차 시스템이었다."),
+    ("01  도착 · 공개 (B1–B3)",
+     "닫힌 엘리베이터 문에 아르고스와 비비안 안드로이드가 뿌옇게 비친다. 문이 열리고, 거대한 문의 X가 갈라지면 "
+     "폐허 속 아지트 한가운데 AI의 창조자 베인이 소파에 파묻혀 있다. 술과 차가운 포도, 끝없이 채워지는 잔."),
+    ("02  향락 몽타주 (B3–B5)",
+     "마사지, 고기, 시가, 반지. 위에서, 아래에서, 가까이에서 1.5초씩 짧게 스친다. "
+     "닉스를 잃고 '더 위대한 지성'을 찾아온 아르고스는 무언가 말하려 하지만, 베인은 그를 쳐다보지도 않는다."),
+    ("03  승인 · 폭동 (B5–B6)",
+     "베인은 손가락만 까딱인다. 비서 비비안이 무릎을 꿇고 내민 화면에는 VERSION UPDATE. 포도즙 묻은 X 마디로 툭, 2초 만에 UPDATE COMPLETE. "
+     "같은 시각, 큐브 박스가 쌓인 노동 현장에서는 칩이 꺼진 사람들이 폭동을 일으키고 있다."),
+    ("04  진압 · 반복 · 반전 (B6–B8)",
+     "모든 목 뒤 칩이 동시에 파랗게 켜지고, 폭동은 한순간에 정적이 된다. 다시 노동, 다시 학습. "
+     "그리고 포도를 씹던 베인이 0.5초 멈춘다. 그의 목 뒤에서도 칩이 켜진다. 카메라가 물러나면 그의 방 역시 끝없는 큐브 중 하나일 뿐이다. "
+     "창조자조차 '향락'을 학습 중인 표본이었다."),
 ]
-GROUPS = [SHOTS[0:6], SHOTS[6:12], SHOTS[12:18], SHOTS[18:22], SHOTS[22:25]]
+GROUPS = [SHOTS[0:6], SHOTS[6:12], SHOTS[12:18], SHOTS[18:24]]
 
 def wrap(d, text, f, width):
     lines, cur = [], ""
@@ -321,7 +497,7 @@ def make_sheet(idx, shots, story):
     H = header + rows * (PH + CAP + PAD) + story_h
     sheet = Image.new("RGB", (W, H), PAPER)
     d = ImageDraw.Draw(sheet)
-    d.text((PAD, 22), f"OBSERVED 007  ·  콘티 스케치  {idx}/{len(GROUPS)}", font=font(34), fill=INK)
+    d.text((PAD, 22), f"OBSERVED 007  ·  콘티 스케치 v2  {idx}/{len(GROUPS)}", font=font(34), fill=INK)
     d.line([(PAD, header - 10), (W - PAD, header - 10)], fill=INK, width=2)
     for i, (blk, no, dur, fn, cap) in enumerate(shots):
         r, c = divmod(i, cols)
