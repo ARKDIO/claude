@@ -518,7 +518,7 @@ def make_sheet(idx, shots, story):
     d.text((PAD + 14, sy + 14), story[0], font=font(30), fill=RED)
     for j, line in enumerate(story_lines):
         d.text((PAD + 14, sy + 62 + j * 40), line, font=sf, fill=INK)
-    p = os.path.join(OUT, f"conti_007_{idx:02d}.png")
+    p = os.path.join(OUT, f"conti_007_v2_{idx}of{len(GROUPS)}.png")
     sheet.save(p)
     return p
 
