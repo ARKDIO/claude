@@ -115,7 +115,13 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
         choiceRow("사용할 때", Prefs.TOP_MODE, arrayOf("접었을 때만", "항상", "사용 안 함"), 0)
         sliderRow("터치 영역 높이", Prefs.TOP_HEIGHT, 50, 250, Prefs.DEF_TOP_HEIGHT) { "상태바의 $it%" }
         sliderRow("터치 영역 너비", Prefs.TOP_WIDTH, 20, 100, Prefs.DEF_TOP_WIDTH) { "화면의 $it%" }
-        choiceRow("터치 영역 위치", Prefs.TOP_ALIGN, arrayOf("왼쪽", "가운데", "오른쪽"), 1)
+        choiceRow("터치 영역 위치", Prefs.TOP_ALIGN, arrayOf("왼쪽", "가운데", "오른쪽"), Prefs.DEF_TOP_ALIGN)
+        content.addView(
+            text(
+                "기본값은 오른쪽 위 구석을 비워 둬요. 그쪽에서 쓸어내리면 볼륨·밝기 패널이 원래대로 내려와요.",
+                13f, color = secondary
+            )
+        )
         switchRow(
             "아래로 쓸면 알림창 열기",
             "터치 영역에서 아래로 쓸어내리면 알림창(오른쪽은 빠른 설정)을 열어요.",

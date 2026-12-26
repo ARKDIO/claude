@@ -11,8 +11,8 @@ android {
         applicationId = "com.arkdio.scrolltop"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
     }
 
     // 서명 키는 저장소에 두지 않고, 빌드할 때 환경 변수(GitHub Secrets)로만 받습니다.

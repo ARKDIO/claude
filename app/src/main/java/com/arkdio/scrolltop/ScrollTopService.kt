@@ -228,7 +228,7 @@ class ScrollTopService : AccessibilityService(), SharedPreferences.OnSharedPrefe
             .roundToInt().coerceAtLeast(dp(40))
         val height = (statusBarHeight() * prefs.getInt(Prefs.TOP_HEIGHT, Prefs.DEF_TOP_HEIGHT) / 100f)
             .roundToInt().coerceAtLeast(dp(8))
-        val gravity = Gravity.TOP or when (prefs.getInt(Prefs.TOP_ALIGN, 1)) {
+        val gravity = Gravity.TOP or when (prefs.getInt(Prefs.TOP_ALIGN, Prefs.DEF_TOP_ALIGN)) {
             0 -> Gravity.LEFT
             2 -> Gravity.RIGHT
             else -> Gravity.CENTER_HORIZONTAL
@@ -264,37 +264,49 @@ class ScrollTopService : AccessibilityService(), SharedPreferences.OnSharedPrefe
         var downX = 0f
         var downY = 0f
         var moved = false
+        var panelAction = 0
         view.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX
                     downY = e.rawY
                     moved = false
+                    panelAction = 0
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX
                     val dy = e.rawY - downY
-                    if (!moved && (abs(dx) > slop || abs(dy) > slop)) {
-                        moved = true
-                        // 아래로 쓸어내린 것은 알림창을 열려는 동작이므로 대신 열어 줍니다.
-                        if (dy > slop && dy > abs(dx) && prefs.getBoolean(Prefs.TOP_SWIPE_PANEL, true)) {
-                            openPanel(downX)
-                        }
+                    if (abs(dx) > slop || abs(dy) > slop) moved = true
+                    // 아래로 쓸어내린 것은 알림창을 열려는 동작이므로 대신 열어 줍니다.
+                    // 비스듬히 시작해도 놓치지 않도록 손가락을 뗄 때까지 계속 확인합니다.
+                    if (panelAction == 0 && dy > slop && dy > abs(dx) * 0.5f &&
+                        prefs.getBoolean(Prefs.TOP_SWIPE_PANEL, true)
+                    ) {
+                        panelAction = panelActionFor(downX)
+                        performGlobalAction(panelAction)
                     }
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved && e.eventTime - e.downTime < 500) trigger(v)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (panelAction != 0) {
+                        // 손가락이 닿아 있는 동안의 요청은 가끔 무시되므로 뗀 뒤에 한 번 더 엽니다.
+                        // (이미 열려 있으면 아무 변화가 없습니다.)
+                        val action = panelAction
+                        main.postDelayed({ if (connected && !isLocked()) performGlobalAction(action) }, 120)
+                    } else if (e.actionMasked == MotionEvent.ACTION_UP && !moved &&
+                        e.eventTime - e.downTime < 500
+                    ) {
+                        trigger(v)
+                    }
                 }
             }
             true
         }
     }
 
-    private fun openPanel(x: Float) {
+    /** 삼성 기본 설정처럼 오른쪽에서 내리면 빠른 설정, 그 외에는 알림창을 엽니다. */
+    private fun panelActionFor(x: Float): Int {
         val screenWidth = wm.currentWindowMetrics.bounds.width()
-        // 삼성 기본 설정처럼 오른쪽에서 내리면 빠른 설정, 그 외에는 알림창을 엽니다.
-        val action = if (x > screenWidth * 0.66f) GLOBAL_ACTION_QUICK_SETTINGS else GLOBAL_ACTION_NOTIFICATIONS
-        performGlobalAction(action)
+        return if (x > screenWidth * 0.66f) GLOBAL_ACTION_QUICK_SETTINGS else GLOBAL_ACTION_NOTIFICATIONS
     }
 
     private fun removeTop() {

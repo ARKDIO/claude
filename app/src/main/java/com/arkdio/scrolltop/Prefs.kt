@@ -37,7 +37,9 @@ object Prefs {
     const val EXCLUDED = "excluded"
 
     const val DEF_TOP_HEIGHT = 100
-    const val DEF_TOP_WIDTH = 100
+    // 오른쪽 위 구석은 비워 두어 빠른 설정(볼륨·밝기) 패널을 원래대로 쓸 수 있게 합니다.
+    const val DEF_TOP_WIDTH = 65
+    const val DEF_TOP_ALIGN = 0
     const val DEF_BTN_OPACITY = 50
     const val DEF_BTN_SIZE = 52
     const val DEF_BTN_X = 0.94f
